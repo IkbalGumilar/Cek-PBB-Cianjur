@@ -2,6 +2,7 @@ import 'dart:developer' as developer;
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html_parser;
 
 import '../base_http_client.dart';
@@ -18,7 +19,212 @@ class BansosException implements Exception {
   String toString() => message;
 }
 
+abstract interface class _BansosHtmlParser {
+  BansosResult? tryParse(Document document);
+}
+
+String _cleanText(String? raw) =>
+    (raw ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
+
+String _dashIfEmpty(String? raw) {
+  final text = _cleanText(raw);
+  return (text.isEmpty || text == '-') ? '—' : text;
+}
+
+void _throwIfErrorText(String loweredText, {required bool allowLooseCaptcha}) {
+  if (loweredText.isEmpty) return;
+
+  final isCaptchaError = allowLooseCaptcha
+      ? (loweredText.contains('captcha') || loweredText.contains('huruf kode'))
+      : (loweredText.contains('kode captcha salah') ||
+            loweredText.contains('captcha tidak sesuai'));
+  if (isCaptchaError) {
+    throw const BansosException(
+      'Captcha salah atau sudah kedaluwarsa.',
+      kind: BansosErrorKind.captcha,
+    );
+  }
+
+  const notFoundKeywords = [
+    'tidak ditemukan',
+    'data tidak ada',
+    'tidak terdaftar',
+    'belum terdaftar',
+  ];
+  if (notFoundKeywords.any(loweredText.contains)) {
+    throw const BansosException(
+      'Data penerima manfaat tidak ditemukan.',
+      kind: BansosErrorKind.notFound,
+    );
+  }
+}
+
+({String status, String periode, String ekstra}) _extractDlFields(
+  Element programEl,
+) {
+  var status = '—';
+  var periode = '—';
+  var ekstra = '—';
+
+  final dlDivs = programEl.querySelectorAll('.cb-dl > div');
+  final pairs = dlDivs.isNotEmpty
+      ? dlDivs.map(
+          (item) => (
+            _cleanText(item.querySelector('dt')?.text).toLowerCase(),
+            _dashIfEmpty(item.querySelector('dd')?.text),
+          ),
+        )
+      : () {
+          final dts = programEl.querySelectorAll('dt');
+          final dds = programEl.querySelectorAll('dd');
+          final count = dts.length < dds.length ? dts.length : dds.length;
+          return List.generate(
+            count,
+            (i) => (
+              _cleanText(dts[i].text).toLowerCase(),
+              _dashIfEmpty(dds[i].text),
+            ),
+          );
+        }();
+
+  for (final (dt, dd) in pairs) {
+    if (dt.contains('status')) {
+      status = dd;
+    } else if (dt.contains('periode')) {
+      periode = dd;
+    } else if (dt.contains('keterangan') || dt.contains('info')) {
+      ekstra = dd;
+    }
+  }
+  return (status: status, periode: periode, ekstra: ekstra);
+}
+
+class _CbV4HtmlParser implements _BansosHtmlParser {
+  const _CbV4HtmlParser();
+
+  @override
+  BansosResult? tryParse(Document document) {
+    final profileNameEl = document.querySelector(
+      '.cb-profile .cb-name, .cb-v4 .cb-name',
+    );
+    if (profileNameEl == null) return null;
+
+    final nama = _dashIfEmpty(profileNameEl.text);
+    var desil = _dashIfEmpty(
+      document.querySelector('.cb-desil, .cb-stat-desil .cb-stat-value')?.text,
+    );
+    var periodeDtsen = _cleanText(
+      document.querySelector('.cb-hero .cb-chip, .badge')?.text,
+    );
+    var keteranganPbi = '—';
+    var statusKpd = '—';
+
+    for (final stat in document.querySelectorAll('.cb-profile-stats .cb-stat')) {
+      if (stat.classes.contains('cb-stat-desil')) {
+        if (desil == '—') {
+          desil = _dashIfEmpty(
+            stat.querySelector('.cb-desil, .cb-stat-value')?.text,
+          );
+        }
+        continue;
+      }
+      final kicker = _cleanText(
+        stat.querySelector('.cb-kicker')?.text,
+      ).toLowerCase();
+      final val = _dashIfEmpty(
+        stat.querySelector('.cb-stat-value, .cb-desil')?.text,
+      );
+      if (kicker.contains('kpd') || kicker.contains('disabilitas')) {
+        statusKpd = val;
+      } else if (kicker.contains('pbi') || kicker.contains('keterangan')) {
+        keteranganPbi = val;
+      } else if (kicker.contains('periode') || kicker.contains('dtsen')) {
+        if (periodeDtsen.isEmpty && val != '—') {
+          periodeDtsen = val;
+        }
+      }
+    }
+
+    var sembako = (status: '—', periode: '—');
+    var pkh = (status: '—', periode: '—');
+    var pbi = (status: '—', periode: '—');
+
+    for (final prog in document.querySelectorAll('.cb-program')) {
+      final title = _cleanText(
+        prog.querySelector('.cb-program-head h3, h3, .cb-kicker')?.text,
+      ).toLowerCase();
+      final fields = _extractDlFields(prog);
+
+      if (title.contains('sembako') || title.contains('bpnt')) {
+        sembako = (status: fields.status, periode: fields.periode);
+      } else if (title.contains('pkh')) {
+        pkh = (status: fields.status, periode: fields.periode);
+      } else if (title.contains('pbi')) {
+        pbi = (status: fields.status, periode: fields.periode);
+        if (fields.ekstra != '—' && keteranganPbi == '—') {
+          keteranganPbi = fields.ekstra;
+        }
+      } else if (title.contains('kpd') || title.contains('disabilitas')) {
+        if (fields.status != '—') statusKpd = fields.status;
+      }
+    }
+
+    return BansosResult(
+      periodeDtsen: periodeDtsen,
+      nama: nama,
+      desil: desil,
+      sembakoStatus: sembako.status,
+      sembakoPeriode: sembako.periode,
+      pkhStatus: pkh.status,
+      pkhPeriode: pkh.periode,
+      pbiJkStatus: pbi.status,
+      pbiJkPeriode: pbi.periode,
+      keteranganPbi: keteranganPbi,
+      statusKpd: statusKpd,
+    );
+  }
+}
+
+class _LegacyTableHtmlParser implements _BansosHtmlParser {
+  const _LegacyTableHtmlParser();
+
+  @override
+  BansosResult? tryParse(Document document) {
+    final row = document.querySelector('table tbody tr');
+    if (row == null) return null;
+
+    final cells = row
+        .querySelectorAll('td')
+        .map((cell) => _dashIfEmpty(cell.text))
+        .toList();
+    if (cells.length < 10) {
+      throw const BansosException(
+        'Format hasil layanan berubah. Silakan coba lagi nanti.',
+      );
+    }
+
+    return BansosResult(
+      periodeDtsen: _cleanText(document.querySelector('.badge')?.text),
+      nama: cells[0],
+      desil: cells[1],
+      sembakoStatus: cells[2],
+      sembakoPeriode: cells[3],
+      pkhStatus: cells[4],
+      pkhPeriode: cells[5],
+      pbiJkStatus: cells[6],
+      pbiJkPeriode: cells[7],
+      keteranganPbi: cells[8],
+      statusKpd: cells[9],
+    );
+  }
+}
+
 class BansosResult {
+  static const List<_BansosHtmlParser> _parsers = [
+    _CbV4HtmlParser(),
+    _LegacyTableHtmlParser(),
+  ];
+
   final String periodeDtsen;
   final String nama;
   final String desil;
@@ -47,221 +253,34 @@ class BansosResult {
 
   factory BansosResult.fromHtml(String html) {
     final document = html_parser.parse(html);
-    String cleanText(String? raw) =>
-        (raw ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
-    String dashIfEmpty(String? raw) {
-      final t = cleanText(raw);
-      return (t.isEmpty || t == '-') ? '—' : t;
-    }
 
-    // 1. Cek pesan alert eksplisit pada format baru (.cb-alert / .alert)
-    final alertText = cleanText(
+    // 1. Cek pesan alert eksplisit (.cb-alert / .alert) & kartu kosong (.cb-empty)
+    final alertText = _cleanText(
       document.querySelector('.cb-alert, .alert-danger, .alert')?.text,
     ).toLowerCase();
-    if (alertText.isNotEmpty) {
-      if (alertText.contains('captcha') || alertText.contains('huruf kode')) {
-        throw const BansosException(
-          'Captcha salah atau sudah kedaluwarsa.',
-          kind: BansosErrorKind.captcha,
-        );
-      }
-      if (alertText.contains('tidak ditemukan') ||
-          alertText.contains('data tidak ada') ||
-          alertText.contains('tidak terdaftar') ||
-          alertText.contains('belum terdaftar')) {
-        throw const BansosException(
-          'Data penerima manfaat tidak ditemukan.',
-          kind: BansosErrorKind.notFound,
-        );
-      }
-    }
+    _throwIfErrorText(alertText, allowLooseCaptcha: true);
 
-    // 2. Cek kartu kosong pada halaman /hasil-nik format baru (.cb-empty)
-    final emptyCard = document.querySelector('.cb-empty');
-    if (emptyCard != null) {
+    if (document.querySelector('.cb-empty') != null) {
       throw const BansosException(
         'Data penerima manfaat tidak ditemukan.',
         kind: BansosErrorKind.notFound,
       );
     }
 
-    // 3. Parsing format baru cb-v4 (/hasil-nik dengan .cb-profile & .cb-programs)
-    final profileNameEl = document.querySelector(
-      '.cb-profile .cb-name, .cb-v4 .cb-name',
-    );
-    if (profileNameEl != null) {
-      final nama = dashIfEmpty(profileNameEl.text);
-      String desil = dashIfEmpty(
-        document
-            .querySelector('.cb-desil, .cb-stat-desil .cb-stat-value')
-            ?.text,
-      );
-      String periodeDtsen = cleanText(
-        document.querySelector('.cb-hero .cb-chip, .badge')?.text,
-      );
-      String keteranganPbi = '—';
-      String statusKpd = '—';
-
-      for (final stat in document.querySelectorAll('.cb-profile-stats .cb-stat')) {
-        if (stat.classes.contains('cb-stat-desil')) {
-          if (desil == '—') {
-            desil = dashIfEmpty(
-              stat.querySelector('.cb-desil, .cb-stat-value')?.text,
-            );
-          }
-          continue;
-        }
-        final kicker = cleanText(
-          stat.querySelector('.cb-kicker')?.text,
-        ).toLowerCase();
-        final val = dashIfEmpty(
-          stat.querySelector('.cb-stat-value, .cb-desil')?.text,
-        );
-        if (kicker.contains('kpd') || kicker.contains('disabilitas')) {
-          statusKpd = val;
-        } else if (kicker.contains('pbi') || kicker.contains('keterangan')) {
-          keteranganPbi = val;
-        } else if (kicker.contains('periode') || kicker.contains('dtsen')) {
-          if (periodeDtsen.isEmpty && val != '—') {
-            periodeDtsen = val;
-          }
-        }
-      }
-
-      String sembakoStatus = '—';
-      String sembakoPeriode = '—';
-      String pkhStatus = '—';
-      String pkhPeriode = '—';
-      String pbiJkStatus = '—';
-      String pbiJkPeriode = '—';
-
-      for (final prog in document.querySelectorAll('.cb-program')) {
-        final title = cleanText(
-          prog.querySelector('.cb-program-head h3, h3, .cb-kicker')?.text,
-        ).toLowerCase();
-
-        String status = '—';
-        String periode = '—';
-        String ekstra = '—';
-
-        final dlDivs = prog.querySelectorAll('.cb-dl > div');
-        if (dlDivs.isNotEmpty) {
-          for (final item in dlDivs) {
-            final dt = cleanText(item.querySelector('dt')?.text).toLowerCase();
-            final dd = dashIfEmpty(item.querySelector('dd')?.text);
-            if (dt.contains('status')) {
-              status = dd;
-            } else if (dt.contains('periode')) {
-              periode = dd;
-            } else if (dt.contains('keterangan') || dt.contains('info')) {
-              ekstra = dd;
-            }
-          }
-        } else {
-          final dts = prog.querySelectorAll('dt');
-          final dds = prog.querySelectorAll('dd');
-          final count = dts.length < dds.length ? dts.length : dds.length;
-          for (int i = 0; i < count; i++) {
-            final dt = cleanText(dts[i].text).toLowerCase();
-            final dd = dashIfEmpty(dds[i].text);
-            if (dt.contains('status')) {
-              status = dd;
-            } else if (dt.contains('periode')) {
-              periode = dd;
-            } else if (dt.contains('keterangan')) {
-              ekstra = dd;
-            }
-          }
-        }
-
-        if (title.contains('sembako') || title.contains('bpnt')) {
-          sembakoStatus = status;
-          sembakoPeriode = periode;
-        } else if (title.contains('pkh')) {
-          pkhStatus = status;
-          pkhPeriode = periode;
-        } else if (title.contains('pbi')) {
-          pbiJkStatus = status;
-          pbiJkPeriode = periode;
-          if (ekstra != '—' && keteranganPbi == '—') {
-            keteranganPbi = ekstra;
-          }
-        } else if (title.contains('kpd') || title.contains('disabilitas')) {
-          if (status != '—') statusKpd = status;
-        }
-      }
-
-      return BansosResult(
-        periodeDtsen: periodeDtsen,
-        nama: nama,
-        desil: desil,
-        sembakoStatus: sembakoStatus,
-        sembakoPeriode: sembakoPeriode,
-        pkhStatus: pkhStatus,
-        pkhPeriode: pkhPeriode,
-        pbiJkStatus: pbiJkStatus,
-        pbiJkPeriode: pbiJkPeriode,
-        keteranganPbi: keteranganPbi,
-        statusKpd: statusKpd,
-      );
+    // 2. Jalankan rantai strategi parser (cb-v4 lalu tabel legacy)
+    for (final parser in _parsers) {
+      final parsed = parser.tryParse(document);
+      if (parsed != null) return parsed;
     }
 
-    // 4. Fallback format tabel lama (table tbody tr)
-    final row = document.querySelector('table tbody tr');
-    if (row == null) {
-      final hasSearchForm =
-          document.querySelector('form[action*="cekbansos_nik"]') != null;
-      final message = cleanText(document.body?.text).toLowerCase();
-      if (!hasSearchForm &&
-          (message.contains('captcha') || message.contains('huruf kode'))) {
-        throw const BansosException(
-          'Captcha salah atau sudah kedaluwarsa.',
-          kind: BansosErrorKind.captcha,
-        );
-      }
-      if (message.contains('kode captcha salah') ||
-          message.contains('captcha tidak sesuai')) {
-        throw const BansosException(
-          'Captcha salah atau sudah kedaluwarsa.',
-          kind: BansosErrorKind.captcha,
-        );
-      }
-      if (message.contains('tidak ditemukan') ||
-          message.contains('data tidak ada') ||
-          message.contains('tidak terdaftar') ||
-          message.contains('belum terdaftar')) {
-        throw const BansosException(
-          'Data penerima manfaat tidak ditemukan.',
-          kind: BansosErrorKind.notFound,
-        );
-      }
-      throw const BansosException(
-        'Hasil dari layanan belum dapat diproses. Silakan coba lagi nanti.',
-      );
-    }
+    // 3. Jika tak ada format hasil yang cocok, periksa teks body untuk error
+    final hasSearchForm =
+        document.querySelector('form[action*="cekbansos_nik"]') != null;
+    final bodyText = _cleanText(document.body?.text).toLowerCase();
+    _throwIfErrorText(bodyText, allowLooseCaptcha: !hasSearchForm);
 
-    final cells = row.querySelectorAll('td').map((cell) {
-      return dashIfEmpty(cell.text);
-    }).toList();
-    if (cells.length < 10) {
-      throw const BansosException(
-        'Format hasil layanan berubah. Silakan coba lagi nanti.',
-      );
-    }
-
-    final badge = document.querySelector('.badge');
-    return BansosResult(
-      periodeDtsen: cleanText(badge?.text),
-      nama: cells[0],
-      desil: cells[1],
-      sembakoStatus: cells[2],
-      sembakoPeriode: cells[3],
-      pkhStatus: cells[4],
-      pkhPeriode: cells[5],
-      pbiJkStatus: cells[6],
-      pbiJkPeriode: cells[7],
-      keteranganPbi: cells[8],
-      statusKpd: cells[9],
+    throw const BansosException(
+      'Hasil dari layanan belum dapat diproses. Silakan coba lagi nanti.',
     );
   }
 }
@@ -272,8 +291,6 @@ class BansosClient extends BaseHttpClient {
       '$_baseUrl/?page_title=FORM%20PENCARIAN%20PM%20%28PENERIMA%20MANFAAT%29';
   String? _csrfToken;
   String? _captchaUrl;
-
-  Dio get _dio => dio;
 
   BansosClient({Dio? dio})
     : super(
@@ -287,6 +304,9 @@ class BansosClient extends BaseHttpClient {
         enableCookies: true,
         customDio: dio,
       );
+
+  @override
+  String get serviceName => 'Kemensos';
 
   Future<Uint8List> fetchCaptchaImage({bool forceNewSession = false}) async {
     try {
@@ -302,7 +322,7 @@ class BansosClient extends BaseHttpClient {
             '$_baseUrl/captcha/flat?${DateTime.now().millisecondsSinceEpoch}';
       }
       final useQueryTimestamp = !targetUrl.contains('?');
-      final response = await _dio.get<List<int>>(
+      final response = await dio.get<List<int>>(
         targetUrl,
         queryParameters: useQueryTimestamp
             ? {'_': DateTime.now().microsecondsSinceEpoch}
@@ -332,7 +352,7 @@ class BansosClient extends BaseHttpClient {
   }) async {
     try {
       if (_csrfToken == null) await _loadHome();
-      final response = await _dio.post<String>(
+      final response = await dio.post<String>(
         '$_baseUrl/cekbansos_nik',
         data: {'_token': _csrfToken, 'nik_input': nik, 'captcha': captcha},
         options: Options(
@@ -365,7 +385,7 @@ class BansosClient extends BaseHttpClient {
   }
 
   Future<void> _loadHome() async {
-    final response = await _dio.get<String>(
+    final response = await dio.get<String>(
       _formUrl,
       options: Options(responseType: ResponseType.plain),
     );
@@ -427,7 +447,7 @@ class BansosClient extends BaseHttpClient {
       );
     }
 
-    final resultResponse = await _dio.get<String>(
+    final resultResponse = await dio.get<String>(
       resultUri.toString(),
       options: Options(
         responseType: ResponseType.plain,
@@ -437,18 +457,17 @@ class BansosClient extends BaseHttpClient {
     return resultResponse.data ?? '';
   }
 
-  static String _networkMessage(DioException error) {
+  String _networkMessage(DioException error) {
     if (error.type == DioExceptionType.badResponse) {
       final status = error.response?.statusCode;
       if (status == 429) {
         return 'Layanan Kemensos sedang sibuk karena banyak permintaan. Tunggu sebentar lalu coba lagi.';
       }
-      if (status != null && status >= 500) {
-        return 'Server Kemensos sedang mengalami gangguan. Silakan coba beberapa saat lagi.';
+      if (status == null || status < 500) {
+        return 'Layanan Kemensos belum dapat memproses permintaan. Silakan muat ulang kode lalu coba lagi.';
       }
-      return 'Layanan Kemensos belum dapat memproses permintaan. Silakan muat ulang kode lalu coba lagi.';
     }
-    return BaseHttpClient.describeNetworkError(error, serviceName: 'Kemensos');
+    return describeError(error);
   }
 
   static void _logNetworkError(String operation, DioException error) {

@@ -166,6 +166,73 @@ class KolektifGroup {
     required this.canEdit,
     required this.canPrintSurat,
   });
+
+  /// Opsi filter status grup Pembayaran Kolektif.
+  static const List<(String code, String label)> statusFilterOptions = [
+    ('', 'Semua'),
+    ('0', 'Draft'),
+    ('1', 'Siap Dibayar'),
+    ('2', 'Sudah Dibayar'),
+    ('99', 'Kedaluwarsa'),
+  ];
+
+  /// Mengubah kode status mentah menjadi label ramah pengguna.
+  static String labelForStatusCode(String code) => switch (code.trim()) {
+    '0' => 'Draft',
+    '1' => 'Siap Dibayar',
+    '2' => 'Sudah Dibayar',
+    '99' => 'Kedaluwarsa',
+    _ => code.trim().isEmpty ? '-' : code.trim(),
+  };
+
+  /// Grup masih berstatus Draft (`0`) sehingga daftar anggotanya boleh diubah.
+  bool get isDraft => statusCode.trim() == '0';
+
+  /// Hanya benar-benar lunas bila `statusCode == '2'` (Sudah Dibayar).
+  /// Grup berstatus Draft (`0`), Siap Dibayar (`1`), atau Kedaluwarsa (`99`)
+  /// belum dibayar sehingga tidak boleh ditandai lunas di DHKP lokal.
+  bool get isPaid {
+    final code = statusCode.trim();
+    if (code == '2') return true;
+    if (code == '0' || code == '1' || code == '99') return false;
+    final lower = status.trim().toLowerCase();
+    return lower.contains('sudah bayar') ||
+        lower.contains('sudah dibayar') ||
+        lower.contains('sudah di bayar') ||
+        lower.contains('lunas');
+  }
+
+  /// Label status terstandarisasi berdasarkan [statusCode] (atau fallback [status]).
+  String get statusLabel {
+    final code = statusCode.trim();
+    if (code.isNotEmpty) return labelForStatusCode(code);
+    final raw = status.trim();
+    return raw.isEmpty ? '-' : raw;
+  }
+}
+
+/// Pilihan golongan Buku PBB terpadu untuk modul Kolektif & Monitoring.
+class BukuOption {
+  final String code;
+  final String label;
+
+  const BukuOption({required this.code, required this.label});
+
+  static const List<BukuOption> kolektifOptions = [
+    BukuOption(code: '1', label: 'Buku 1'),
+    BukuOption(code: '12', label: 'Buku 1,2'),
+    BukuOption(code: '123', label: 'Buku 1,2,3'),
+    BukuOption(code: '2', label: 'Buku 2'),
+    BukuOption(code: '23', label: 'Buku 2,3'),
+    BukuOption(code: '3', label: 'Buku 3'),
+  ];
+
+  static String labelFor(String code) {
+    for (final option in kolektifOptions) {
+      if (option.code == code) return option.label;
+    }
+    return code;
+  }
 }
 
 class KolektifListResult {

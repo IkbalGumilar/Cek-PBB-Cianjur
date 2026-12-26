@@ -26,9 +26,275 @@ class BlokCatatanLoadingView extends StatelessWidget {
     return SmoothLoadingCard(
       icon: Icons.receipt_long_rounded,
       title: title,
-      subtitle:
-          'Menyiapkan seluruh catatan blok, bukti STTS, dan rekapitulasi data...',
+      subtitle: 'Menyiapkan seluruh catatan blok, bukti STTS, dan rekapitulasi data...',
       badgeText: 'Memastikan semua data termuat',
+    );
+  }
+}
+
+/// Header standar berisi Nama Wajib Pajak & identitas NOP/Blok pada dialog DHKP.
+class DhkpRecordDialogHeader extends StatelessWidget {
+  final BlokRecord record;
+  final bool showNamaWp;
+  final bool includeBlokWilayah;
+
+  const DhkpRecordDialogHeader({
+    super.key,
+    required this.record,
+    this.showNamaWp = true,
+    this.includeBlokWilayah = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final nopLabel = includeBlokWilayah
+        ? 'NOP: ${record.formattedNop} (Blok ${record.blok} No ${record.wilayah})'
+        : 'NOP: ${record.formattedNop}';
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (showNamaWp)
+          Text(
+            record.namaWajibPajak,
+            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+          ),
+        Text(
+          nopLabel,
+          style: TextStyle(
+            fontSize: 12,
+            color: Colors.grey,
+            fontWeight: showNamaWp ? FontWeight.normal : FontWeight.w500,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Kotak informasi/peringatan berwarna yang konsisten di seluruh dialog & layar DHKP.
+class DhkpDialogInfoBanner extends StatelessWidget {
+  final IconData icon;
+  final String message;
+  final String? title;
+  final Color backgroundColor;
+  final Color? borderColor;
+  final Color iconColor;
+  final Color textColor;
+  final Color? titleColor;
+  final double iconSize;
+  final double fontSize;
+  final double titleFontSize;
+  final FontWeight fontWeight;
+  final double? textHeight;
+  final double borderRadius;
+  final double borderWidth;
+  final double iconSpacing;
+  final EdgeInsetsGeometry padding;
+  final EdgeInsetsGeometry? margin;
+  final CrossAxisAlignment crossAxisAlignment;
+  final Widget? trailing;
+  final VoidCallback? onTap;
+
+  const DhkpDialogInfoBanner({
+    super.key,
+    required this.icon,
+    required this.message,
+    required this.backgroundColor,
+    required this.iconColor,
+    required this.textColor,
+    this.title,
+    this.borderColor,
+    this.titleColor,
+    this.iconSize = 16,
+    this.fontSize = 12,
+    this.titleFontSize = 13,
+    this.fontWeight = FontWeight.normal,
+    this.textHeight,
+    this.borderRadius = 8,
+    this.borderWidth = 1.0,
+    this.iconSpacing = 8,
+    this.padding = const EdgeInsets.all(10),
+    this.margin,
+    this.crossAxisAlignment = CrossAxisAlignment.center,
+    this.trailing,
+    this.onTap,
+  });
+
+  /// Membuat banner dengan skema warna otomatis dari satu [MaterialColor] aksen.
+  factory DhkpDialogInfoBanner.tinted({
+    Key? key,
+    required MaterialColor color,
+    required IconData icon,
+    required String message,
+    String? title,
+    Color? backgroundColor,
+    Color? borderColor,
+    Color? iconColor,
+    Color? textColor,
+    Color? titleColor,
+    double backgroundAlpha = 0.12,
+    double iconSize = 16,
+    double fontSize = 12,
+    double titleFontSize = 13,
+    FontWeight fontWeight = FontWeight.normal,
+    double? textHeight,
+    double borderRadius = 8,
+    double borderWidth = 1.0,
+    double iconSpacing = 8,
+    EdgeInsetsGeometry padding = const EdgeInsets.all(10),
+    EdgeInsetsGeometry? margin,
+    CrossAxisAlignment crossAxisAlignment = CrossAxisAlignment.center,
+    Widget? trailing,
+    VoidCallback? onTap,
+  }) {
+    return DhkpDialogInfoBanner(
+      key: key,
+      icon: icon,
+      message: message,
+      title: title,
+      backgroundColor:
+          backgroundColor ?? color.withValues(alpha: backgroundAlpha),
+      borderColor: borderColor ?? color.shade300,
+      iconColor: iconColor ?? color.shade700,
+      textColor: textColor ?? color.shade900,
+      titleColor: titleColor ?? color.shade900,
+      iconSize: iconSize,
+      fontSize: fontSize,
+      titleFontSize: titleFontSize,
+      fontWeight: fontWeight,
+      textHeight: textHeight,
+      borderRadius: borderRadius,
+      borderWidth: borderWidth,
+      iconSpacing: iconSpacing,
+      padding: padding,
+      margin: margin,
+      crossAxisAlignment: crossAxisAlignment,
+      trailing: trailing,
+      onTap: onTap,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final content = Container(
+      margin: onTap == null ? margin : null,
+      padding: padding,
+      decoration: BoxDecoration(
+        color: backgroundColor,
+        borderRadius: BorderRadius.circular(borderRadius),
+        border: borderColor != null
+            ? Border.all(color: borderColor!, width: borderWidth)
+            : null,
+      ),
+      child: Row(
+        crossAxisAlignment: crossAxisAlignment,
+        children: [
+          Icon(icon, size: iconSize, color: iconColor),
+          SizedBox(width: iconSpacing),
+          Expanded(
+            child: title == null
+                ? Text(
+                    message,
+                    style: TextStyle(
+                      fontSize: fontSize,
+                      fontWeight: fontWeight,
+                      color: textColor,
+                      height: textHeight,
+                    ),
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        title!,
+                        style: TextStyle(
+                          fontSize: titleFontSize,
+                          fontWeight: FontWeight.bold,
+                          color: titleColor ?? textColor,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        message,
+                        style: TextStyle(
+                          fontSize: fontSize,
+                          fontWeight: fontWeight,
+                          color: textColor,
+                          height: textHeight,
+                        ),
+                      ),
+                    ],
+                  ),
+          ),
+          if (trailing != null) ...[const SizedBox(width: 6), trailing!],
+        ],
+      ),
+    );
+
+    if (onTap == null) return content;
+    final tappable = InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(borderRadius),
+      child: content,
+    );
+    return margin != null
+        ? Padding(padding: margin!, child: tappable)
+        : tappable;
+  }
+}
+
+class _StatusBadgeStyle {
+  final Color backgroundColor;
+  final Color textColor;
+  final Color borderColor;
+  final String label;
+
+  const _StatusBadgeStyle({
+    required this.backgroundColor,
+    required this.textColor,
+    required this.borderColor,
+    required this.label,
+  });
+
+  factory _StatusBadgeStyle.resolve(BlokRecord record, {required bool isDark}) {
+    var displayStatus = record.isPaid ? 'Sudah Bayar' : record.statusBayar;
+
+    if (record.isBlacklist) {
+      final lower = displayStatus.toLowerCase();
+      if (!lower.contains('black') && !lower.contains('daftar')) {
+        displayStatus = 'Blacklist (≥ 5 Thn)';
+      }
+      return _StatusBadgeStyle(
+        backgroundColor: isDark ? Colors.white : Colors.black87,
+        textColor: isDark ? Colors.black87 : Colors.white,
+        borderColor: isDark ? Colors.white : Colors.black,
+        label: displayStatus,
+      );
+    }
+    if (record.isBermasalah) {
+      return _StatusBadgeStyle(
+        backgroundColor: Colors.red.withValues(alpha: 0.15),
+        textColor: isDark ? Colors.red.shade300 : Colors.red.shade900,
+        borderColor: Colors.red,
+        label: 'Bermasalah',
+      );
+    }
+    if (record.isPaid) {
+      return _StatusBadgeStyle(
+        backgroundColor: Colors.green.withValues(alpha: 0.15),
+        textColor: isDark ? Colors.green.shade300 : Colors.green.shade800,
+        borderColor: Colors.green,
+        label: displayStatus,
+      );
+    }
+    return _StatusBadgeStyle(
+      backgroundColor: Colors.orange.withValues(alpha: 0.15),
+      textColor: isDark ? Colors.orange.shade300 : Colors.orange.shade900,
+      borderColor: Colors.orange,
+      label: displayStatus,
     );
   }
 }
@@ -40,52 +306,22 @@ class DhkpStatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    Color bgColor;
-    Color textColor;
-    Color borderColor;
-    String displayStatus = record.isPaid ? 'Sudah Bayar' : record.statusBayar;
-
-    if (record.isBlacklist) {
-      if (isDark) {
-        bgColor = Colors.white;
-        textColor = Colors.black87;
-        borderColor = Colors.white;
-      } else {
-        bgColor = Colors.black87;
-        textColor = Colors.white;
-        borderColor = Colors.black;
-      }
-      if (!displayStatus.toLowerCase().contains('black') &&
-          !displayStatus.toLowerCase().contains('daftar')) {
-        displayStatus = 'Blacklist (≥ 5 Thn)';
-      }
-    } else if (record.isBermasalah) {
-      bgColor = Colors.red.withValues(alpha: 0.15);
-      textColor = isDark ? Colors.red.shade300 : Colors.red.shade900;
-      borderColor = Colors.red;
-      displayStatus = 'Bermasalah';
-    } else if (record.isPaid) {
-      bgColor = Colors.green.withValues(alpha: 0.15);
-      textColor = isDark ? Colors.green.shade300 : Colors.green.shade800;
-      borderColor = Colors.green;
-    } else {
-      bgColor = Colors.orange.withValues(alpha: 0.15);
-      textColor = isDark ? Colors.orange.shade300 : Colors.orange.shade900;
-      borderColor = Colors.orange;
-    }
+    final style = _StatusBadgeStyle.resolve(
+      record,
+      isDark: Theme.of(context).brightness == Brightness.dark,
+    );
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: bgColor,
+        color: style.backgroundColor,
         borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: borderColor),
+        border: Border.all(color: style.borderColor),
       ),
       child: Text(
-        displayStatus,
+        style.label,
         style: TextStyle(
-          color: textColor,
+          color: style.textColor,
           fontWeight: FontWeight.bold,
           fontSize: 12,
         ),
@@ -116,6 +352,14 @@ class BlokCatatanPaginationBar extends StatelessWidget {
     required this.onRowsPerPageChanged,
   });
 
+  static const List<(int, String)> _pageSizeOptions = [
+    (25, '25 / hal'),
+    (50, '50 / hal'),
+    (100, '100 / hal'),
+    (200, '200 / hal'),
+    (-1, 'Semua'),
+  ];
+
   @override
   Widget build(BuildContext context) {
     return Container(
@@ -140,17 +384,13 @@ class BlokCatatanPaginationBar extends StatelessWidget {
           final controlsWidget = Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              IconButton(
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                icon: const Icon(Icons.first_page, size: 20),
+              _buildNavButton(
+                icon: Icons.first_page,
                 tooltip: 'Halaman Pertama',
                 onPressed: safePage > 0 ? () => onPageChanged(0) : null,
               ),
-              IconButton(
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                icon: const Icon(Icons.chevron_left, size: 20),
+              _buildNavButton(
+                icon: Icons.chevron_left,
                 tooltip: 'Halaman Sebelumnya',
                 onPressed: safePage > 0
                     ? () => onPageChanged(safePage - 1)
@@ -166,19 +406,15 @@ class BlokCatatanPaginationBar extends StatelessWidget {
                   ),
                 ),
               ),
-              IconButton(
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                icon: const Icon(Icons.chevron_right, size: 20),
+              _buildNavButton(
+                icon: Icons.chevron_right,
                 tooltip: 'Halaman Berikutnya',
                 onPressed: safePage < totalPages - 1
                     ? () => onPageChanged(safePage + 1)
                     : null,
               ),
-              IconButton(
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                icon: const Icon(Icons.last_page, size: 20),
+              _buildNavButton(
+                icon: Icons.last_page,
                 tooltip: 'Halaman Terakhir',
                 onPressed: safePage < totalPages - 1
                     ? () => onPageChanged(totalPages - 1)
@@ -189,27 +425,15 @@ class BlokCatatanPaginationBar extends StatelessWidget {
                 child: DropdownButton<int>(
                   value: rowsPerPage,
                   isDense: true,
-                  items: const [
-                    DropdownMenuItem(
-                      value: 25,
-                      child: Text('25 / hal', style: TextStyle(fontSize: 12)),
-                    ),
-                    DropdownMenuItem(
-                      value: 50,
-                      child: Text('50 / hal', style: TextStyle(fontSize: 12)),
-                    ),
-                    DropdownMenuItem(
-                      value: 100,
-                      child: Text('100 / hal', style: TextStyle(fontSize: 12)),
-                    ),
-                    DropdownMenuItem(
-                      value: 200,
-                      child: Text('200 / hal', style: TextStyle(fontSize: 12)),
-                    ),
-                    DropdownMenuItem(
-                      value: -1,
-                      child: Text('Semua', style: TextStyle(fontSize: 12)),
-                    ),
+                  items: [
+                    for (final (value, label) in _pageSizeOptions)
+                      DropdownMenuItem(
+                        value: value,
+                        child: Text(
+                          label,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
                   ],
                   onChanged: (val) {
                     if (val != null) {
@@ -244,6 +468,38 @@ class BlokCatatanPaginationBar extends StatelessWidget {
       ),
     );
   }
+
+  Widget _buildNavButton({
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback? onPressed,
+  }) {
+    return IconButton(
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+      icon: Icon(icon, size: 20),
+      tooltip: tooltip,
+      onPressed: onPressed,
+    );
+  }
+}
+
+class _SummaryMetricSpec {
+  final String label;
+  final int count;
+  final int nominal;
+  final Color color;
+  final IconData icon;
+  final String? percentage;
+
+  const _SummaryMetricSpec({
+    required this.label,
+    required this.count,
+    required this.nominal,
+    required this.color,
+    required this.icon,
+    this.percentage,
+  });
 }
 
 class DhkpSummaryFooterCard extends StatelessWidget {
@@ -251,19 +507,50 @@ class DhkpSummaryFooterCard extends StatelessWidget {
 
   const DhkpSummaryFooterCard({super.key, required this.metrics});
 
+  List<_SummaryMetricSpec> _buildSpecs({required bool isDark}) {
+    return [
+      _SummaryMetricSpec(
+        label: 'Sudah Bayar',
+        count: metrics.sudahBayarCount,
+        nominal: metrics.sudahBayarNominal,
+        percentage: metrics.pctSudah,
+        color: isDark ? Colors.green.shade400 : Colors.green.shade700,
+        icon: Icons.check_circle_outline,
+      ),
+      _SummaryMetricSpec(
+        label: 'Belum Bayar',
+        count: metrics.belumBayarCount,
+        nominal: metrics.belumBayarNominal,
+        percentage: metrics.pctBelum,
+        color: isDark ? Colors.orange.shade300 : Colors.orange.shade800,
+        icon: Icons.pending_actions_outlined,
+      ),
+      _SummaryMetricSpec(
+        label: 'Target Pemda',
+        count: metrics.targetPemdaCount,
+        nominal: metrics.targetPemdaNominal,
+        color: isDark ? Colors.red.shade300 : Colors.red.shade700,
+        icon: Icons.track_changes,
+      ),
+      _SummaryMetricSpec(
+        label: 'Total Keseluruhan',
+        count: metrics.totalCount,
+        nominal: metrics.totalNominal,
+        percentage: metrics.pctTotal,
+        color: isDark ? Colors.lightBlue.shade300 : Colors.blue.shade800,
+        icon: Icons.account_balance_wallet_outlined,
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
-    final sudahBayarCount = metrics.sudahBayarCount;
-    final sudahBayarNominal = metrics.sudahBayarNominal;
-    final belumBayarCount = metrics.belumBayarCount;
-    final belumBayarNominal = metrics.belumBayarNominal;
-    final targetPemdaCount = metrics.targetPemdaCount;
-    final targetPemdaNominal = metrics.targetPemdaNominal;
-    final totalCount = metrics.totalCount;
-    final totalNominal = metrics.totalNominal;
-    final pctSudah = metrics.pctSudah;
-    final pctBelum = metrics.pctBelum;
-    final pctTotal = metrics.pctTotal;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final dividerColor = Colors.grey.withValues(alpha: 0.3);
+    final items = [
+      for (final spec in _buildSpecs(isDark: isDark))
+        _SummaryMetricTile(spec: spec),
+    ];
 
     return Card(
       elevation: 2,
@@ -272,140 +559,70 @@ class DhkpSummaryFooterCard extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
         child: LayoutBuilder(
-          builder: (context, constraints) {
-            final isDark = Theme.of(context).brightness == Brightness.dark;
-            final dividerColor = Colors.grey.withValues(alpha: 0.3);
-            final sudahColor = isDark
-                ? Colors.green.shade400
-                : Colors.green.shade700;
-            final belumColor = isDark
-                ? Colors.orange.shade300
-                : Colors.orange.shade800;
-            final targetColor = isDark
-                ? Colors.red.shade300
-                : Colors.red.shade700;
-            final totalColor = isDark
-                ? Colors.lightBlue.shade300
-                : Colors.blue.shade800;
-
-            if (constraints.maxWidth < 480) {
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _buildSummaryMetric(
-                          label: 'Sudah Bayar',
-                          count: sudahBayarCount,
-                          nominal: sudahBayarNominal,
-                          percentage: pctSudah,
-                          color: sudahColor,
-                          icon: Icons.check_circle_outline,
-                        ),
-                      ),
-                      Container(width: 1, height: 36, color: dividerColor),
-                      Expanded(
-                        child: _buildSummaryMetric(
-                          label: 'Belum Bayar',
-                          count: belumBayarCount,
-                          nominal: belumBayarNominal,
-                          percentage: pctBelum,
-                          color: belumColor,
-                          icon: Icons.pending_actions_outlined,
-                        ),
-                      ),
-                    ],
-                  ),
-                  Divider(height: 12, color: dividerColor),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _buildSummaryMetric(
-                          label: 'Target Pemda',
-                          count: targetPemdaCount,
-                          nominal: targetPemdaNominal,
-                          color: targetColor,
-                          icon: Icons.track_changes,
-                        ),
-                      ),
-                      Container(width: 1, height: 36, color: dividerColor),
-                      Expanded(
-                        child: _buildSummaryMetric(
-                          label: 'Total Keseluruhan',
-                          count: totalCount,
-                          nominal: totalNominal,
-                          percentage: pctTotal,
-                          color: totalColor,
-                          icon: Icons.account_balance_wallet_outlined,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              );
-            } else {
-              return Row(
-                children: [
-                  Expanded(
-                    child: _buildSummaryMetric(
-                      label: 'Sudah Bayar',
-                      count: sudahBayarCount,
-                      nominal: sudahBayarNominal,
-                      percentage: pctSudah,
-                      color: sudahColor,
-                      icon: Icons.check_circle_outline,
-                    ),
-                  ),
-                  Container(width: 1, height: 38, color: dividerColor),
-                  Expanded(
-                    child: _buildSummaryMetric(
-                      label: 'Belum Bayar',
-                      count: belumBayarCount,
-                      nominal: belumBayarNominal,
-                      percentage: pctBelum,
-                      color: belumColor,
-                      icon: Icons.pending_actions_outlined,
-                    ),
-                  ),
-                  Container(width: 1, height: 38, color: dividerColor),
-                  Expanded(
-                    child: _buildSummaryMetric(
-                      label: 'Target Pemda',
-                      count: targetPemdaCount,
-                      nominal: targetPemdaNominal,
-                      color: targetColor,
-                      icon: Icons.track_changes,
-                    ),
-                  ),
-                  Container(width: 1, height: 38, color: dividerColor),
-                  Expanded(
-                    child: _buildSummaryMetric(
-                      label: 'Total Keseluruhan',
-                      count: totalCount,
-                      nominal: totalNominal,
-                      percentage: pctTotal,
-                      color: totalColor,
-                      icon: Icons.account_balance_wallet_outlined,
-                    ),
-                  ),
-                ],
-              );
-            }
-          },
+          builder: (context, constraints) => _buildResponsiveMetricLayout(
+            items,
+            isCompact: constraints.maxWidth < 480,
+            dividerColor: dividerColor,
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildSummaryMetric({
-    required String label,
-    required int count,
-    required int nominal,
-    required Color color,
-    required IconData icon,
-    String? percentage,
+  Widget _buildResponsiveMetricLayout(
+    List<Widget> items, {
+    required bool isCompact,
+    required Color dividerColor,
   }) {
+    if (isCompact) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _buildDividedRow(
+            items.sublist(0, 2),
+            dividerHeight: 36,
+            dividerColor: dividerColor,
+          ),
+          Divider(height: 12, color: dividerColor),
+          _buildDividedRow(
+            items.sublist(2, 4),
+            dividerHeight: 36,
+            dividerColor: dividerColor,
+          ),
+        ],
+      );
+    }
+    return _buildDividedRow(
+      items,
+      dividerHeight: 38,
+      dividerColor: dividerColor,
+    );
+  }
+
+  Widget _buildDividedRow(
+    List<Widget> rowItems, {
+    required double dividerHeight,
+    required Color dividerColor,
+  }) {
+    return Row(
+      children: [
+        for (var i = 0; i < rowItems.length; i++) ...[
+          if (i > 0)
+            Container(width: 1, height: dividerHeight, color: dividerColor),
+          Expanded(child: rowItems[i]),
+        ],
+      ],
+    );
+  }
+}
+
+class _SummaryMetricTile extends StatelessWidget {
+  final _SummaryMetricSpec spec;
+
+  const _SummaryMetricTile({required this.spec});
+
+  @override
+  Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
       child: Column(
@@ -416,20 +633,20 @@ class DhkpSummaryFooterCard extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 13, color: color),
+              Icon(spec.icon, size: 13, color: spec.color),
               const SizedBox(width: 4),
               Flexible(
                 child: Text(
-                  label,
+                  spec.label,
                   style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.bold,
-                    color: color,
+                    color: spec.color,
                   ),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-              if (percentage != null) ...[
+              if (spec.percentage != null) ...[
                 const SizedBox(width: 4),
                 Container(
                   padding: const EdgeInsets.symmetric(
@@ -437,15 +654,15 @@ class DhkpSummaryFooterCard extends StatelessWidget {
                     vertical: 1,
                   ),
                   decoration: BoxDecoration(
-                    color: color.withValues(alpha: 0.15),
+                    color: spec.color.withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(4),
                   ),
                   child: Text(
-                    percentage,
+                    spec.percentage!,
                     style: TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.bold,
-                      color: color,
+                      color: spec.color,
                     ),
                   ),
                 ),
@@ -454,7 +671,7 @@ class DhkpSummaryFooterCard extends StatelessWidget {
           ),
           const SizedBox(height: 2),
           LerpAnimatedCounter(
-            value: nominal,
+            value: spec.nominal,
             duration: const Duration(milliseconds: 1500),
             curve: const UnityAnimationCurve(),
             resetToZeroOnUpdate: true,
@@ -462,7 +679,7 @@ class DhkpSummaryFooterCard extends StatelessWidget {
             style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
           ),
           LerpAnimatedCounter(
-            value: count,
+            value: spec.count,
             duration: const Duration(milliseconds: 1500),
             curve: const UnityAnimationCurve(),
             resetToZeroOnUpdate: true,
@@ -626,9 +843,8 @@ Future<T?> runCancellableDhkpPrint<T>({
                       const SizedBox(height: 10),
                       Text(
                         subtitle,
-                        style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
+                        style: Theme.of(ctx).textTheme.bodySmall
+                            ?.copyWith(color: scheme.onSurfaceVariant),
                       ),
                     ],
                   ],

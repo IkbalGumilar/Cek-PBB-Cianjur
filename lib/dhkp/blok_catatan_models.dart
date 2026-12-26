@@ -48,16 +48,17 @@ class EditRincianResult {
 const semuaBlokValue = '__SEMUA_BLOK__';
 
 enum DhkpKategoriFilter {
-  semua('Semua Data'),
-  nihil('Nihil (Rp 0)'),
-  targetPemda('Target Pemda'),
-  sudahBayar('Sudah Bayar'),
-  belumBayar('Belum Bayar'),
-  blacklist('Blacklist'),
-  bermasalah('Bermasalah');
+  semua('Semua Data', ''),
+  nihil('Nihil (Rp 0)', 'nihil'),
+  targetPemda('Target Pemda', 'target_pemda'),
+  sudahBayar('Sudah Bayar', 'sudah_bayar'),
+  belumBayar('Belum Bayar', 'belum_bayar'),
+  blacklist('Blacklist', 'blacklist'),
+  bermasalah('Bermasalah', 'bermasalah');
 
   final String label;
-  const DhkpKategoriFilter(this.label);
+  final String fileSlug;
+  const DhkpKategoriFilter(this.label, this.fileSlug);
 
   /// Daftar kategori spesifik selain [semua] untuk multi-filter.
   static const List<DhkpKategoriFilter> specificValues = [
@@ -68,6 +69,21 @@ enum DhkpKategoriFilter {
     DhkpKategoriFilter.blacklist,
     DhkpKategoriFilter.bermasalah,
   ];
+
+  /// Memeriksa secara polimorfik apakah [record] termasuk dalam kategori filter ini.
+  bool matches(BlokRecord record) => switch (this) {
+    DhkpKategoriFilter.semua => true,
+    DhkpKategoriFilter.targetPemda => record.isTargetPemda,
+    DhkpKategoriFilter.blacklist => record.isBlacklist,
+    DhkpKategoriFilter.bermasalah => record.isBermasalah,
+    DhkpKategoriFilter.nihil => record.jumlahPbbValue == 0,
+    DhkpKategoriFilter.sudahBayar => record.isPaid && !record.isTargetPemda,
+    DhkpKategoriFilter.belumBayar =>
+      !record.isPaid &&
+          !record.isTargetPemda &&
+          !record.isBlacklist &&
+          !record.isBermasalah,
+  };
 }
 
 /// Tahun 2015 s.d. tahun berjalan (menyesuaikan tanggal saat ini secara
@@ -192,30 +208,8 @@ class DhkpSummaryMetrics {
     List<BlokRecord> records,
     DhkpKategoriFilter filter,
   ) {
-    switch (filter) {
-      case DhkpKategoriFilter.semua:
-        return records;
-      case DhkpKategoriFilter.targetPemda:
-        return records.where((r) => r.isTargetPemda).toList();
-      case DhkpKategoriFilter.blacklist:
-        return records.where((r) => r.isBlacklist).toList();
-      case DhkpKategoriFilter.bermasalah:
-        return records.where((r) => r.isBermasalah).toList();
-      case DhkpKategoriFilter.nihil:
-        return records.where((r) => r.jumlahPbbValue == 0).toList();
-      case DhkpKategoriFilter.sudahBayar:
-        return records.where((r) => r.isPaid && !r.isTargetPemda).toList();
-      case DhkpKategoriFilter.belumBayar:
-        return records
-            .where(
-              (r) =>
-                  !r.isPaid &&
-                  !r.isTargetPemda &&
-                  !r.isBlacklist &&
-                  !r.isBermasalah,
-            )
-            .toList();
-    }
+    if (filter == DhkpKategoriFilter.semua) return records;
+    return records.where(filter.matches).toList();
   }
 
   static List<BlokRecord> filterBySearch(

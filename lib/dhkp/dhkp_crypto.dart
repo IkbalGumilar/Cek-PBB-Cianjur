@@ -3,9 +3,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
 
-import 'package:crypto/crypto.dart' as legacy_crypto;
 import 'package:cryptography/cryptography.dart';
-import 'package:encrypt/encrypt.dart' as enc;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
@@ -29,7 +27,8 @@ class DhkpCrypto {
     }
   }
 
-  static const magic = [0x44, 0x4B, 0x48, 0x50]; // Legacy "DKHP" (AES-256-CBC)
+  static const magic = [0x44, 0x4B, 0x48, 0x50]; // Legacy "DKHP" (AES-256-CBC, dinonaktifkan)
+  static const cpbbMagic = [0x43, 0x50, 0x42, 0x42]; // Legacy "CPBB" (AES-256-CBC, dinonaktifkan)
   static const dkh2Magic = [0x44, 0x4B, 0x48, 0x32]; // Default "DKH2" (AES-256-GCM)
   static const _passwordMagic = dkh2Magic;
   static const int saltLength = 16;
@@ -41,7 +40,6 @@ class DhkpCrypto {
   static const int ciphertextOffset = headerLength; // 32
   static const int minPasswordLength = 8;
   static const int pbkdf2Iterations = 600000;
-  static const _legacySecret = 'CekPBBCianjur-DKHP-Package-Secret-v1';
   static final _pbkdf2 = Pbkdf2(
     macAlgorithm: Hmac.sha256(),
     iterations: pbkdf2Iterations,
@@ -108,21 +106,6 @@ class DhkpCrypto {
     return _encryptBytesInternal(plainBytes, trimmedPassword);
   }
 
-  /// Enkripsi warisan AES-256-CBC (`DKHP`) — HANYA untuk pengujian regresi pembacaan backup lama.
-  /// Dilarang digunakan untuk membuat backup baru di kode produksi.
-  @visibleForTesting
-  static Uint8List encryptLegacyBytes(Uint8List plainBytes) {
-    final digest = legacy_crypto.sha256.convert(utf8.encode(_legacySecret));
-    final key = enc.Key(Uint8List.fromList(digest.bytes));
-    final ivBytes = Uint8List.fromList(
-      List<int>.generate(16, (_) => Random.secure().nextInt(256)),
-    );
-    final iv = enc.IV(ivBytes);
-    final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
-    final encrypted = encrypter.encryptBytes(plainBytes, iv: iv);
-    return Uint8List.fromList([...magic, ...ivBytes, ...encrypted.bytes]);
-  }
-
   static Future<Uint8List?> _tryDecryptDkh2WithSecret(
     Uint8List fileBytes,
     String secret,
@@ -177,23 +160,11 @@ class DhkpCrypto {
       );
     }
 
-    if (!_hasMagic(fileBytes, magic) || fileBytes.length < magic.length + 16) {
-      return null;
+    if (isLegacyFormat(fileBytes)) {
+      throw const UnsupportedLegacyBackupException();
     }
-    return _decryptLegacyCbc(fileBytes);
-  }
 
-  static Uint8List? _decryptLegacyCbc(Uint8List fileBytes) {
-    final digest = legacy_crypto.sha256.convert(utf8.encode(_legacySecret));
-    final key = enc.Key(Uint8List.fromList(digest.bytes));
-    final iv = enc.IV(fileBytes.sublist(magic.length, magic.length + 16));
-    final encrypted = enc.Encrypted(fileBytes.sublist(magic.length + 16));
-    try {
-      final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.cbc));
-      return Uint8List.fromList(encrypter.decryptBytes(encrypted, iv: iv));
-    } catch (_) {
-      return null;
-    }
+    return null;
   }
 
   static bool _hasMagic(List<int> bytes, List<int> prefix) {
@@ -205,12 +176,20 @@ class DhkpCrypto {
   }
 
   static bool isEncrypted(List<int> bytes) {
-    return _hasMagic(bytes, magic) || _hasMagic(bytes, _passwordMagic);
+    return _hasMagic(bytes, _passwordMagic) || isLegacyFormat(bytes);
   }
 
   static bool isDkh2Format(List<int> bytes) => _hasMagic(bytes, _passwordMagic);
 
   static bool isLegacyCbcFormat(List<int> bytes) => _hasMagic(bytes, magic);
+
+  static bool isLegacyCpbbFormat(List<int> bytes) =>
+      _hasMagic(bytes, cpbbMagic);
+
+  /// Mengembalikan `true` jika berkas memakai header format lama (`DKHP` / `CPBB`)
+  /// yang sudah dipensiunkan karena bergantung pada kunci statis aplikasi.
+  static bool isLegacyFormat(List<int> bytes) =>
+      isLegacyCbcFormat(bytes) || isLegacyCpbbFormat(bytes);
 
   static bool isPasswordProtected(List<int> bytes) =>
       _hasMagic(bytes, _passwordMagic);
@@ -231,6 +210,16 @@ class DkhpPasswordException implements Exception {
 
   @override
   String toString() => message;
+}
+
+/// Dilempar ketika pengguna mencoba membuka berkas cadangan format lama
+/// (`DKHP` v1 / `CPBB`) yang sudah dipensiunkan demi menghilangkan kunci statis.
+class UnsupportedLegacyBackupException extends FormatException {
+  const UnsupportedLegacyBackupException([
+    super.message =
+        'Format cadangan lama (DKHP v1 / CPBB) tidak lagi didukung demi keamanan. '
+            'Silakan buat ulang cadangan menggunakan format terbaru (DKH2).',
+  ]);
 }
 
 /// Dilempar ketika berkas cadangan perubahan tidak cocok dengan sidik jari DHKP dasar

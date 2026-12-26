@@ -136,7 +136,6 @@ class KendaraanClient extends BaseHttpClient {
   static const _aesPassphrase = 'KKIC6ozwsqKXuk+q68GrTn2XdDNdeUAJcq1csvHl4T8=';
   static const _hmacSecret = '8jV2BITnbT3LCXVDd/Sa1P05m9BYvBMqK/zrvI0CvkQ=';
 
-  Dio get _dio => dio;
   String? _token;
   Future<String>? _loginInFlight;
 
@@ -147,6 +146,9 @@ class KendaraanClient extends BaseHttpClient {
         receiveTimeout: const Duration(seconds: 15),
         customDio: dio,
       );
+
+  @override
+  String get serviceName => 'Samsat/Bapenda';
 
   Future<KendaraanInfo> check({
     required String platDepan,
@@ -227,7 +229,7 @@ class KendaraanClient extends BaseHttpClient {
     final nonce = _nonce();
     final signature = _signature(data, timestamp, nonce);
     try {
-      final response = await _dio.post<dynamic>(
+      final response = await dio.post<dynamic>(
         '/api/renew-sambara/v2/login',
         data: {
           'data': data,
@@ -261,7 +263,7 @@ class KendaraanClient extends BaseHttpClient {
     String token,
   ) async {
     try {
-      return await _dio.post<dynamic>(
+      return await dio.post<dynamic>(
         '/api/renew-sambara/v2/get-info-pkb-v2',
         data: {'no_polisi': noPolisi, 'kd_plat': warna},
         options: Options(
@@ -329,25 +331,14 @@ class KendaraanClient extends BaseHttpClient {
   }
 
   KendaraanException _networkException(DioException error) {
-    if (error.type == DioExceptionType.connectionTimeout ||
-        error.type == DioExceptionType.receiveTimeout ||
-        error.type == DioExceptionType.sendTimeout) {
-      return const KendaraanException(
-        'Layanan kendaraan terlalu lama merespons. Periksa koneksi lalu coba lagi.',
-        kind: KendaraanErrorKind.network,
-      );
-    }
     final status = error.response?.statusCode;
-    if (status != null && status >= 500) {
-      return KendaraanException(
-        'Server Samsat/Bapenda sedang mengalami gangguan. Silakan coba beberapa saat lagi.',
-        kind: KendaraanErrorKind.service,
-        code: status,
-      );
-    }
-    return const KendaraanException(
-      'Tidak dapat menghubungi layanan kendaraan. Periksa koneksi internet.',
-      kind: KendaraanErrorKind.network,
+    final isServerError = status != null && status >= 500;
+    return KendaraanException(
+      describeError(error),
+      kind: isServerError
+          ? KendaraanErrorKind.service
+          : KendaraanErrorKind.network,
+      code: isServerError ? status : null,
     );
   }
 

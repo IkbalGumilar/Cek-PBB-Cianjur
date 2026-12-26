@@ -5,14 +5,16 @@ import 'package:flutter/foundation.dart';
 import '../batch_notification_service.dart';
 import '../blok_data_store.dart';
 import '../blok_record.dart';
-import '../cianjur_wilayah_data.dart';
 import '../currency_format.dart';
-import '../dhkp/dhkp_grafik_analytics.dart';
 import '../dusun_data.dart';
 import '../nop_helper.dart';
 import '../staff_portal_client.dart';
 import '../user_friendly_error.dart';
+import 'staff_dhkp_generate_service.dart' show StaffDhkpGenerateService;
+import 'staff_paginated_table_fetcher.dart';
+import 'staff_table_row_parser.dart';
 
+export 'staff_table_row_parser.dart' show ParsedStaffRow;
 
 /// Pilihan mode sinkronisasi DHKP dari Portal Staf
 enum StaffSyncMode {
@@ -33,41 +35,38 @@ enum StaffSyncDatePreset {
 
   final String label;
   const StaffSyncDatePreset(this.label);
-}
 
-/// Data hasil parsing satu baris tabel dari Portal Staf
-class ParsedStaffRow {
-  final String nop;
-  final String namaWp;
-  final String alamatWp;
-  final String alamatOp;
-  final String rtOp;
-  final String rwOp;
-  final String luasBumi;
-  final String njopBumi;
-  final String luasBangunan;
-  final String njopBangunan;
-  final String tanggalBayar;
-  final String jumlahPbb;
-  final String status;
-  final String tahun;
+  /// Menghitung rentang tanggal `(start, end)` dalam format `YYYY-MM-DD`.
+  ({String start, String end}) resolveDateRange(
+    String tahun, {
+    DateTime? customStart,
+    DateTime? customEnd,
+    DateTime? now,
+  }) {
+    final ref = now ?? DateTime.now();
+    String fmt(DateTime d) =>
+        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
-  const ParsedStaffRow({
-    required this.nop,
-    required this.namaWp,
-    this.alamatWp = '',
-    required this.alamatOp,
-    this.rtOp = '',
-    this.rwOp = '',
-    this.luasBumi = '',
-    this.njopBumi = '',
-    this.luasBangunan = '',
-    this.njopBangunan = '',
-    required this.tanggalBayar,
-    required this.jumlahPbb,
-    this.status = '',
-    this.tahun = '',
-  });
+    final start = switch (this) {
+      StaffSyncDatePreset.allYear => '$tahun-01-01',
+      StaffSyncDatePreset.last7Days => fmt(
+        ref.subtract(const Duration(days: 7)),
+      ),
+      StaffSyncDatePreset.last30Days => fmt(
+        ref.subtract(const Duration(days: 30)),
+      ),
+      StaffSyncDatePreset.thisMonth =>
+        '$tahun-${ref.month.toString().padLeft(2, '0')}-01',
+      StaffSyncDatePreset.custom =>
+        customStart != null ? fmt(customStart) : '$tahun-01-01',
+    };
+
+    final end = (this == StaffSyncDatePreset.custom && customEnd != null)
+        ? fmt(customEnd)
+        : fmt(ref);
+
+    return (start: start, end: end);
+  }
 }
 
 /// Ringkasan hasil akhir proses sinkronisasi DHKP dari Portal Staf
@@ -136,371 +135,16 @@ class StaffDhkpSyncService {
   /// Hasil sinkronisasi DHKP terakhir untuk laporan popup atau notifikasi klik
   static StaffDhkpSyncOutcome? lastOutcome;
 
-  static final RegExp _nonDigitRegex = RegExp(r'[^0-9]');
-  static List<String>? _cachedHeadersRef;
-  static List<int>? _cachedHeaderIndices;
-
-  static List<int> _resolveHeaderIndices(List<String> headers) {
-    if (identical(_cachedHeadersRef, headers) &&
-        _cachedHeaderIndices != null) {
-      return _cachedHeaderIndices!;
-    }
-    int nopIdx = -1;
-    int namaIdx = -1;
-    int alamatWpIdx = -1;
-    int alamatOpIdx = -1;
-    int rtIdx = -1;
-    int rwIdx = -1;
-    int luasBumiIdx = -1;
-    int njopBumiIdx = -1;
-    int luasBgnIdx = -1;
-    int njopBgnIdx = -1;
-    int pokokBayarIdx = -1;
-    int pokokKetetapanIdx = -1;
-    int totalIdx = -1;
-    int fallbackPokokIdx = -1;
-    int statusIdx = -1;
-    int tglIdx = -1;
-    int jamIdx = -1;
-    int tahunIdx = -1;
-
-    for (var i = 0; i < headers.length; i++) {
-      final h = headers[i].toUpperCase();
-      if (h == 'NOP' || (nopIdx == -1 && h.contains('NOP'))) {
-        nopIdx = i;
-      } else if (h.contains('ALAMAT WP') || h.contains('ALAMAT WAJIB')) {
-        alamatWpIdx = i;
-      } else if (h.contains('ALAMAT OP') ||
-          h.contains('LETAK') ||
-          (alamatOpIdx == -1 && h.contains('ALAMAT'))) {
-        alamatOpIdx = i;
-      } else if (h.contains('NAMA')) {
-        namaIdx = i;
-      } else if (h.contains('RT OP') || h == 'RT') {
-        rtIdx = i;
-      } else if (h.contains('RW OP') || h == 'RW') {
-        rwIdx = i;
-      } else if (h.contains('LUAS BUMI') || h.contains('LUAS TANAH')) {
-        luasBumiIdx = i;
-      } else if (h.contains('NJOP BUMI') || h.contains('NJOP TANAH')) {
-        njopBumiIdx = i;
-      } else if (h.contains('LUAS BANGUNAN')) {
-        luasBgnIdx = i;
-      } else if (h.contains('NJOP BANGUNAN')) {
-        njopBgnIdx = i;
-      } else if (h.contains('POKOK PEMBAYARAN') ||
-          h.contains('ESTIMASI_POKOK') ||
-          h.contains('ESTIMASI POKOK')) {
-        pokokBayarIdx = i;
-      } else if (h.contains('POKOK KETETAPAN')) {
-        pokokKetetapanIdx = i;
-      } else if (h == 'TOTAL' || (totalIdx == -1 && h.contains('TOTAL'))) {
-        totalIdx = i;
-      } else if (fallbackPokokIdx == -1 &&
-          (h.contains('POKOK') ||
-              h.contains('KETETAPAN') ||
-              h.contains('TAGIHAN') ||
-              h.contains('NOMINAL') ||
-              h.contains('JUMLAH'))) {
-        fallbackPokokIdx = i;
-      } else if (h.contains('TANGGAL PEMBAYARAN') ||
-          (tglIdx == -1 &&
-              (h.contains('TGL') ||
-                  h.contains('TANGGAL') ||
-                  h.contains('BAYAR')))) {
-        tglIdx = i;
-      } else if (h.contains('JAM') ||
-          h.contains('WAKTU') ||
-          h.contains('PUKUL')) {
-        jamIdx = i;
-      } else if (h == 'THN' ||
-          h == 'TAHUN' ||
-          h.contains('THN PAJAK') ||
-          h.contains('TAHUN PAJAK') ||
-          h.contains('THN_PAJAK')) {
-        tahunIdx = i;
-      } else if (h == 'STATUS') {
-        statusIdx = i;
-      }
-    }
-
-    final indices = <int>[
-      nopIdx,
-      namaIdx,
-      alamatWpIdx,
-      alamatOpIdx,
-      rtIdx,
-      rwIdx,
-      luasBumiIdx,
-      njopBumiIdx,
-      luasBgnIdx,
-      njopBgnIdx,
-      pokokBayarIdx,
-      pokokKetetapanIdx,
-      totalIdx,
-      fallbackPokokIdx,
-      statusIdx,
-      tglIdx,
-      jamIdx,
-      tahunIdx,
-    ];
-    _cachedHeadersRef = headers;
-    _cachedHeaderIndices = indices;
-    return indices;
-  }
-
-  /// Parse satu baris data dari sel tabel HTML Monitoring Wilayah
+  /// Facade tipis ke [StaffTableRowParser.parseRow] demi kompatibilitas publik.
   static ParsedStaffRow? parseRow(
     List<String> cells,
     List<String> headers, {
     String? defaultTahun,
-  }) {
-    if (cells.isEmpty) return null;
+  }) => StaffTableRowParser.parseRow(cells, headers, defaultTahun: defaultTahun);
 
-    final idx = _resolveHeaderIndices(headers);
-    final nopIdx = idx[0];
-    final namaIdx = idx[1];
-    final alamatWpIdx = idx[2];
-    final alamatOpIdx = idx[3];
-    final rtIdx = idx[4];
-    final rwIdx = idx[5];
-    final luasBumiIdx = idx[6];
-    final njopBumiIdx = idx[7];
-    final luasBgnIdx = idx[8];
-    final njopBgnIdx = idx[9];
-    final pokokBayarIdx = idx[10];
-    final pokokKetetapanIdx = idx[11];
-    final totalIdx = idx[12];
-    final fallbackPokokIdx = idx[13];
-    final statusIdx = idx[14];
-    final tglIdx = idx[15];
-    final jamIdx = idx[16];
-    final tahunIdx = idx[17];
-
-    String rawNop = '';
-    if (nopIdx != -1 && nopIdx < cells.length) {
-      rawNop = cells[nopIdx];
-    } else {
-      // Fallback: cari sel yang memuat tepat 18 digit
-      for (final c in cells) {
-        final digits = c.replaceAll(_nonDigitRegex, '');
-        if (digits.length == 18) {
-          rawNop = digits;
-          break;
-        }
-      }
-    }
-
-    final clean = rawNop.replaceAll(_nonDigitRegex, '');
-    if (clean.length != 18) return null;
-
-    final nama = (namaIdx != -1 && namaIdx < cells.length)
-        ? cells[namaIdx].trim()
-        : '';
-    final alamatWp = (alamatWpIdx != -1 && alamatWpIdx < cells.length)
-        ? cells[alamatWpIdx].trim()
-        : '';
-    final alamatOp = (alamatOpIdx != -1 && alamatOpIdx < cells.length)
-        ? cells[alamatOpIdx].trim()
-        : '';
-    final rtOp = (rtIdx != -1 && rtIdx < cells.length)
-        ? cells[rtIdx].trim()
-        : '';
-    final rwOp = (rwIdx != -1 && rwIdx < cells.length)
-        ? cells[rwIdx].trim()
-        : '';
-    final luasBumi = (luasBumiIdx != -1 && luasBumiIdx < cells.length)
-        ? cells[luasBumiIdx].trim()
-        : '';
-    final njopBumi = (njopBumiIdx != -1 && njopBumiIdx < cells.length)
-        ? cells[njopBumiIdx].trim()
-        : '';
-    final luasBangunan = (luasBgnIdx != -1 && luasBgnIdx < cells.length)
-        ? cells[luasBgnIdx].trim()
-        : '';
-    final njopBangunan = (njopBgnIdx != -1 && njopBgnIdx < cells.length)
-        ? cells[njopBgnIdx].trim()
-        : '';
-    final status = (statusIdx != -1 && statusIdx < cells.length)
-        ? cells[statusIdx].trim()
-        : '';
-
-    final tglRaw = (tglIdx != -1 && tglIdx < cells.length)
-        ? cells[tglIdx].trim()
-        : '';
-    var tgl = (tglRaw.isNotEmpty && tglRaw != '-' && tglRaw != '0')
-        ? normalizePaymentDate(tglRaw, defaultTahun: defaultTahun)
-        : '';
-
-    if (jamIdx != -1 && jamIdx < cells.length) {
-      final jamRaw = cells[jamIdx].trim();
-      if (RegExp(r'\d{1,2}:\d{1,2}').hasMatch(jamRaw) && !tgl.contains(':')) {
-        tgl = '$tgl $jamRaw';
-      }
-    }
-
-    String parsedTahun = '';
-    if (tahunIdx != -1 && tahunIdx < cells.length) {
-      final tDigits = cells[tahunIdx].replaceAll(RegExp(r'[^0-9]'), '').trim();
-      if (tDigits.length == 4) {
-        parsedTahun = tDigits;
-      }
-    }
-    if (parsedTahun.isEmpty) {
-      for (var i = 0; i < cells.length; i++) {
-        if (i == nopIdx ||
-            i == luasBumiIdx ||
-            i == njopBumiIdx ||
-            i == luasBgnIdx ||
-            i == njopBgnIdx ||
-            i == pokokBayarIdx ||
-            i == pokokKetetapanIdx ||
-            i == totalIdx ||
-            i == fallbackPokokIdx) {
-          continue;
-        }
-        final trimmed = cells[i].trim();
-        if (RegExp(r'^(19\d\d|20\d\d)$').hasMatch(trimmed)) {
-          parsedTahun = trimmed;
-          break;
-        }
-      }
-    }
-    if (parsedTahun.isEmpty &&
-        defaultTahun != null &&
-        defaultTahun.isNotEmpty) {
-      parsedTahun = defaultTahun;
-    }
-
-    String extractDigits(int idx) {
-      if (idx != -1 && idx < cells.length) {
-        return cells[idx].replaceAll(RegExp(r'[^0-9]'), '');
-      }
-      return '';
-    }
-
-    final bayarDigits = extractDigits(pokokBayarIdx);
-    final ketetapanDigits = extractDigits(pokokKetetapanIdx);
-    final fallbackDigits = extractDigits(fallbackPokokIdx);
-    final totalDigits = extractDigits(totalIdx);
-
-    // Prioritas pemilihan nilai PBB:
-    // 1. Jika ada pokokBayar/estimasi dan bernilai > 0, gunakan ini (karena pada tabel Belum Bayar di sistem V-Tax Cianjur, pokok ketetapan diisi 0 sementara nominal aktual ada di kolom estimasi/pokok pembayaran)
-    // 2. Jika pokokKetetapan > 0, gunakan pokokKetetapan
-    // 3. Fallback ke kolom lain yang memuat angka > 0
-    // 4. Jika semua 0 tetapi total > 0, gunakan total
-    String selectedPokok = '';
-    if (bayarDigits.isNotEmpty && (int.tryParse(bayarDigits) ?? 0) > 0) {
-      selectedPokok = bayarDigits;
-    } else if (ketetapanDigits.isNotEmpty &&
-        (int.tryParse(ketetapanDigits) ?? 0) > 0) {
-      selectedPokok = ketetapanDigits;
-    } else if (fallbackDigits.isNotEmpty &&
-        (int.tryParse(fallbackDigits) ?? 0) > 0) {
-      selectedPokok = fallbackDigits;
-    } else if (totalDigits.isNotEmpty && (int.tryParse(totalDigits) ?? 0) > 0) {
-      selectedPokok = totalDigits;
-    } else {
-      selectedPokok = bayarDigits.isNotEmpty
-          ? bayarDigits
-          : (ketetapanDigits.isNotEmpty ? ketetapanDigits : fallbackDigits);
-    }
-
-    return ParsedStaffRow(
-      nop: clean,
-      namaWp: nama,
-      alamatWp: alamatWp,
-      alamatOp: alamatOp,
-      rtOp: rtOp,
-      rwOp: rwOp,
-      luasBumi: luasBumi,
-      njopBumi: njopBumi,
-      luasBangunan: luasBangunan,
-      njopBangunan: njopBangunan,
-      tanggalBayar: tgl,
-      jumlahPbb: selectedPokok,
-      status: status,
-      tahun: parsedTahun,
-    );
-  }
-
-  /// Menormalkan format tanggal bayar ke format YYYY-MM-DD (dan jam jika tersedia)
-  static String normalizePaymentDate(String raw, {String? defaultTahun}) {
-    if (raw.isEmpty || raw == '0' || raw == '-') return '';
-
-    // Jika sudah format YYYY-MM-DD atau YYYY-MM-DD HH:mm(:ss)
-    if (RegExp(
-      r'^\d{4}-\d{2}-\d{2}(?:\s+\d{1,2}:\d{1,2}(?::\d{1,2})?)?$',
-    ).hasMatch(raw)) {
-      return raw;
-    }
-
-    final dt = parsePaymentDate(raw);
-    if (dt != null) {
-      final y = dt.year;
-      final m = dt.month.toString().padLeft(2, '0');
-      final d = dt.day.toString().padLeft(2, '0');
-      final hasTime = dt.hour != 0 || dt.minute != 0 || dt.second != 0;
-      if (hasTime) {
-        final h = dt.hour.toString().padLeft(2, '0');
-        final min = dt.minute.toString().padLeft(2, '0');
-        final sec = dt.second.toString().padLeft(2, '0');
-        return '$y-$m-$d $h:$min:$sec';
-      }
-      return '$y-$m-$d';
-    }
-
-    return raw;
-  }
-
-  Future<({MonitoringTableResult result, Duration elapsed})> _fetchSyncPageWithRetry({
-    required Future<MonitoringTableResult> Function() fetcher,
-    required String label,
-    required int page,
-    required int maxRetries,
-    required Duration retryBaseDelay,
-    required void Function(String status) notify,
-    bool Function()? shouldCancel,
-  }) async {
-    var attempt = 0;
-    while (true) {
-      attempt++;
-      final sw = Stopwatch()..start();
-      MonitoringTableResult tableResult;
-      try {
-        tableResult = await fetcher();
-      } catch (e) {
-        tableResult = MonitoringTableResult(
-          headers: const [],
-          rows: const [],
-          errorMessage: friendlyErrorMessage(
-            e,
-            fallback: 'Koneksi terganggu saat memuat halaman $page.',
-          ),
-        );
-      }
-      sw.stop();
-
-
-      final hasError =
-          tableResult.errorMessage != null && tableResult.rows.isEmpty;
-      if (!hasError || attempt > maxRetries) {
-        return (result: tableResult, elapsed: sw.elapsed);
-      }
-
-      if (shouldCancel?.call() ?? false) {
-        return (result: tableResult, elapsed: sw.elapsed);
-      }
-
-      final backoffMs = retryBaseDelay.inMilliseconds * attempt;
-      notify(
-        'Server sibuk saat memuat $label Hal $page. Mencoba ulang ($attempt/$maxRetries)...',
-      );
-      if (backoffMs > 0) {
-        await Future.delayed(Duration(milliseconds: backoffMs));
-      }
-    }
-  }
+  /// Facade tipis ke [StaffTableRowParser.normalizePaymentDate] demi kompatibilitas publik.
+  static String normalizePaymentDate(String raw, {String? defaultTahun}) =>
+      StaffTableRowParser.normalizePaymentDate(raw, defaultTahun: defaultTahun);
 
   /// Eksekusi sinkronisasi data bayar dari Portal Staf ke DHKP lokal.
   /// Bekerja bertahap per halaman secara ramah server (dilengkapi retry otomatis, jeda adaptif & wake lock).
@@ -529,42 +173,35 @@ class StaffDhkpSyncService {
     void Function(int nextPageBb, int nextPageSb, bool bbCompleted)?
     onPageCheckpoint,
   }) async {
+    final todayIso = DateTime.now().toIso8601String().substring(0, 10);
     final effectiveTglAwal = (tglBayarAwal != null && tglBayarAwal.isNotEmpty)
         ? tglBayarAwal
         : '$tahun-01-01';
     final effectiveTglAkhir =
         (tglBayarAkhir != null && tglBayarAkhir.isNotEmpty)
         ? tglBayarAkhir
-        : DateTime.now().toIso8601String().substring(0, 10);
+        : todayIso;
     final effectiveCutoff = (tglCutoff != null && tglCutoff.isNotEmpty)
         ? tglCutoff
-        : DateTime.now().toIso8601String().substring(0, 10);
+        : todayIso;
 
-    // Normalisasi kode wilayah V-Tax agar tetap bekerja baik untuk akun Bapenda, Kecamatan, maupun Desa
-    final rawKec3 = extractKecamatanCode3(
-      kecamatanCode.isNotEmpty
-          ? kecamatanCode
-          : (client.activeKecamatanCode.isNotEmpty
-                ? client.activeKecamatanCode
-                : activeKecamatanCode),
+    // Normalisasi kode wilayah V-Tax lewat resolver terpusat agar konsisten untuk akun Bapenda/Kecamatan/Desa
+    final resolvedWilayah = StaffDhkpGenerateService.resolveWilayahParameters(
+      kelurahanCode: kelurahanCode,
+      kecamatanCode: kecamatanCode,
+      desaName: '',
+      kecamatanName: '',
+      clientKelurahanCode: client.activeKelurahanCode,
+      clientKecamatanCode: client.activeKecamatanCode,
     );
-    final rawKel3 = extractKelurahanCode3(
-      kelurahanCode.isNotEmpty
-          ? kelurahanCode
-          : (client.activeKelurahanCode.isNotEmpty
-                ? client.activeKelurahanCode
-                : activeKelurahanCode),
-    );
-    final kecCode3 = rawKec3.isNotEmpty ? rawKec3 : '200';
-    final kelCode3 = rawKel3.isNotEmpty ? rawKel3 : '004';
-    final effKecCode = toVtaxKecamatanCode(kecCode3);
-    final effKelCode = toVtaxKelurahanCode(kelCode: kelCode3, kecCode: kecCode3);
+    final effKecCode = resolvedWilayah.vtaxKecCode;
+    final effKelCode = resolvedWilayah.vtaxKelCode;
     final effKecName = activeKecamatanName.isNotEmpty
         ? activeKecamatanName
-        : lookupKecamatanName(kecCode3);
+        : resolvedWilayah.kecName;
     final effDesaName = activeDesaName.isNotEmpty
         ? activeDesaName
-        : lookupKelurahanName(kelCode3, kecamatanCode: kecCode3);
+        : resolvedWilayah.desaName;
 
     final totalBloks = bloks.length;
     final blokSummaryLabel = totalBloks == 1
@@ -578,15 +215,14 @@ class StaffDhkpSyncService {
       total: totalBloks,
     );
 
-    int totalCheckedRows = 0;
-    int updatedPaidCount = 0;
-    int newSpptCount = 0;
-    int alreadyPaidCount = 0;
+    var totalCheckedRows = 0;
+    var updatedPaidCount = 0;
+    var newSpptCount = 0;
+    var alreadyPaidCount = 0;
     final updatedNops = <String>[];
     final newNops = <String>[];
     final updatedRecords = <BlokRecord>[];
     final newRecords = <BlokRecord>[];
-
     final recordsToUpsertMap = <String, BlokRecord>{};
 
     try {
@@ -632,8 +268,6 @@ class StaffDhkpSyncService {
                 .toSet()
           : <String>{};
 
-      // Tentukan apakah pengguna menyinkronkan seluruh blok se-desa (tanpa kunci dusun)
-      // atau memfilter ke blok/dusun tertentu.
       final isFullVillageSelection =
           dusunAllowedSet.isEmpty &&
           (targetBlokSet.isEmpty ||
@@ -656,16 +290,16 @@ class StaffDhkpSyncService {
       // -------------------------------------------------------------
       // PENGAMBILAN DATA (BERURUTAN & RAMAH SERVER UNTUK BB & SB)
       // -------------------------------------------------------------
-      int pageBb = 0;
-      int estimatedTotalPagesBb = 1;
-      int checkedBb = 0;
-      final bbRows = <ParsedStaffRow>[];
+      var pageBb = 0;
+      var estimatedTotalPagesBb = 1;
+      var checkedBb = 0;
+      var bbRows = const <ParsedStaffRow>[];
       String? bbErrorMessage;
 
-      int pageSb = 0;
-      int estimatedTotalPagesSb = 1;
-      int checkedSb = 0;
-      final sbRows = <ParsedStaffRow>[];
+      var pageSb = 0;
+      var estimatedTotalPagesSb = 1;
+      var checkedSb = 0;
+      var sbRows = const <ParsedStaffRow>[];
       String? sbErrorMessage;
 
       void notifyProgress(String currentStatus) {
@@ -703,25 +337,41 @@ class StaffDhkpSyncService {
         );
       }
 
-      Future<void> runBelumBayar() async {
+      final fetcher = StaffPaginatedTableFetcher(
+        config: StaffPaginatedFetchConfig(
+          pacingDelay: pacingDelay,
+          retryBaseDelay: retryBaseDelay,
+          maxRetriesPerPage: maxRetriesPerPage,
+          maxPages: maxPages,
+          slowResponsePenalty: const Duration(milliseconds: 500),
+        ),
+      );
+
+      if (mode == StaffSyncMode.full) {
         if (skipBelumBayar) {
           pageBb = initialPageBb > 1 ? initialPageBb - 1 : 0;
-          return;
-        }
-        int page = initialPageBb < 1 ? 1 : initialPageBb;
-        bool hasMore = true;
-        while (hasMore) {
-          if (shouldCancel?.call() ?? false) return;
-          while (isPaused?.call() ?? false) {
-            await Future.delayed(const Duration(milliseconds: 300));
-            if (shouldCancel?.call() ?? false) return;
-          }
-
-          pageBb = page;
-          notifyProgress('Memuat data Belum Bayar (Halaman $page)...');
-
-          final fetched = await _fetchSyncPageWithRetry(
-            fetcher: () => client.fetchBelumBayar(
+        } else {
+          final bbRes = await fetcher.fetchAll(
+            label: 'Belum Bayar',
+            initialPage: initialPageBb,
+            defaultTahun: tahun,
+            shouldCancel: shouldCancel,
+            isPaused: isPaused,
+            onStatus: notifyProgress,
+            onPageStart: (page) {
+              pageBb = page;
+              notifyProgress('Memuat data Belum Bayar (Halaman $page)...');
+            },
+            onPageParsed: (p) {
+              estimatedTotalPagesBb = p.estimatedTotalPages;
+              checkedBb = p.totalRawRows;
+              notifyProgress(
+                'Memuat data Belum Bayar: Hal ${p.currentPage} dari $estimatedTotalPagesBb...',
+              );
+            },
+            onCheckpoint: (nextPage, completed) =>
+                onPageCheckpoint?.call(nextPage, initialPageSb, completed),
+            fetchPage: (page) => client.fetchBelumBayar(
               tglCutoff: effectiveCutoff,
               tahunAwal: tahun,
               tahunAkhir: tahun,
@@ -732,141 +382,53 @@ class StaffDhkpSyncService {
               kecamatan: effKecCode,
               page: page,
             ),
-            label: 'Belum Bayar',
-            page: page,
-            maxRetries: maxRetriesPerPage,
-            retryBaseDelay: retryBaseDelay,
-            notify: notifyProgress,
-            shouldCancel: shouldCancel,
           );
-          final tableResult = fetched.result;
-
-          if (tableResult.errorMessage != null && tableResult.rows.isEmpty) {
-            bbErrorMessage ??= (page == 1)
-                ? tableResult.errorMessage
-                : 'Terputus di halaman $page: ${tableResult.errorMessage}';
-            break;
-          }
-
-          if (tableResult.rows.isEmpty) break;
-
-          if (tableResult.totalRecords > 0) {
-            estimatedTotalPagesBb = (tableResult.totalRecords / 50).ceil();
-            if (estimatedTotalPagesBb < 1) estimatedTotalPagesBb = 1;
-          }
-
-          checkedBb += tableResult.rows.length;
-          final headers = tableResult.headers;
-          for (final row in tableResult.rows) {
-            final parsed = parseRow(row, headers, defaultTahun: tahun);
-            if (parsed != null) bbRows.add(parsed);
-          }
-
-          notifyProgress(
-            'Memuat data Belum Bayar: Hal $page dari $estimatedTotalPagesBb...',
-          );
-
-          if (tableResult.hasNextPage && page < maxPages) {
-            page++;
-            onPageCheckpoint?.call(page, initialPageSb, false);
-            var adaptiveDelay = pacingDelay;
-            if (pacingDelay > Duration.zero &&
-                fetched.elapsed.inMilliseconds > 2000) {
-              adaptiveDelay += const Duration(milliseconds: 500);
-            }
-            if (adaptiveDelay > Duration.zero) {
-              await Future.delayed(adaptiveDelay);
-            }
-          } else {
-            hasMore = false;
-            onPageCheckpoint?.call(page + 1, initialPageSb, true);
-          }
+          bbRows = bbRes.rows;
+          checkedBb = bbRes.totalRawRows;
+          bbErrorMessage = bbRes.interruptedErrorMessage;
         }
       }
 
-      Future<void> runSudahBayar() async {
-        int page = initialPageSb < 1 ? 1 : initialPageSb;
-        bool hasMore = true;
-        while (hasMore) {
-          if (shouldCancel?.call() ?? false) return;
-          while (isPaused?.call() ?? false) {
-            await Future.delayed(const Duration(milliseconds: 300));
-            if (shouldCancel?.call() ?? false) return;
-          }
-
-          pageSb = page;
-          notifyProgress('Memuat data Sudah Bayar (Halaman $page)...');
-
-          final fetched = await _fetchSyncPageWithRetry(
-            fetcher: () => client.fetchSudahBayar(
-              tglBayarAwal: effectiveTglAwal,
-              tglBayarAkhir: effectiveTglAkhir,
-              tahunAwal: tahun,
-              tahunAkhir: tahun,
-              bukuMin: bukuMin,
-              bukuMax: bukuMax,
-              nop: '',
-              kelurahan: effKelCode,
-              kecamatan: effKecCode,
-              page: page,
-            ),
-            label: 'Sudah Bayar',
+      if (!(shouldCancel?.call() ?? false)) {
+        final sbRes = await fetcher.fetchAll(
+          label: 'Sudah Bayar',
+          initialPage: initialPageSb,
+          defaultTahun: tahun,
+          shouldCancel: shouldCancel,
+          isPaused: isPaused,
+          onStatus: notifyProgress,
+          onPageStart: (page) {
+            pageSb = page;
+            notifyProgress('Memuat data Sudah Bayar (Halaman $page)...');
+          },
+          onPageParsed: (p) {
+            estimatedTotalPagesSb = p.estimatedTotalPages;
+            checkedSb = p.totalRawRows;
+            notifyProgress(
+              'Memuat data Sudah Bayar: Hal ${p.currentPage} dari $estimatedTotalPagesSb...',
+            );
+          },
+          onCheckpoint: (nextPage, completed) {
+            if (!completed) {
+              onPageCheckpoint?.call(pageBb + 1, nextPage, true);
+            }
+          },
+          fetchPage: (page) => client.fetchSudahBayar(
+            tglBayarAwal: effectiveTglAwal,
+            tglBayarAkhir: effectiveTglAkhir,
+            tahunAwal: tahun,
+            tahunAkhir: tahun,
+            bukuMin: bukuMin,
+            bukuMax: bukuMax,
+            nop: '',
+            kelurahan: effKelCode,
+            kecamatan: effKecCode,
             page: page,
-            maxRetries: maxRetriesPerPage,
-            retryBaseDelay: retryBaseDelay,
-            notify: notifyProgress,
-            shouldCancel: shouldCancel,
-          );
-          final tableResult = fetched.result;
-
-          if (tableResult.errorMessage != null && tableResult.rows.isEmpty) {
-            sbErrorMessage ??= (page == 1)
-                ? tableResult.errorMessage
-                : 'Terputus di halaman $page: ${tableResult.errorMessage}';
-            break;
-          }
-
-          if (tableResult.rows.isEmpty) break;
-
-          if (tableResult.totalRecords > 0) {
-            estimatedTotalPagesSb = (tableResult.totalRecords / 50).ceil();
-            if (estimatedTotalPagesSb < 1) estimatedTotalPagesSb = 1;
-          }
-
-          checkedSb += tableResult.rows.length;
-          final headers = tableResult.headers;
-          for (final row in tableResult.rows) {
-            final parsed = parseRow(row, headers, defaultTahun: tahun);
-            if (parsed != null) sbRows.add(parsed);
-          }
-
-          notifyProgress(
-            'Memuat data Sudah Bayar: Hal $page dari $estimatedTotalPagesSb...',
-          );
-
-          if (tableResult.hasNextPage && page < maxPages) {
-            page++;
-            onPageCheckpoint?.call(pageBb + 1, page, true);
-            var adaptiveDelay = pacingDelay;
-            if (pacingDelay > Duration.zero &&
-                fetched.elapsed.inMilliseconds > 2000) {
-              adaptiveDelay += const Duration(milliseconds: 500);
-            }
-            if (adaptiveDelay > Duration.zero) {
-              await Future.delayed(adaptiveDelay);
-            }
-          } else {
-            hasMore = false;
-          }
-        }
-      }
-
-      // Jalankan proses unduh data secara berurutan agar aman dari rate-limit server
-      if (mode == StaffSyncMode.full) {
-        await runBelumBayar();
-        await runSudahBayar();
-      } else {
-        await runSudahBayar();
+          ),
+        );
+        sbRows = sbRes.rows;
+        checkedSb = sbRes.totalRawRows;
+        sbErrorMessage = sbRes.interruptedErrorMessage;
       }
 
       totalCheckedRows = checkedBb + checkedSb;
@@ -892,156 +454,69 @@ class StaffDhkpSyncService {
         );
       }
 
-      final isSessionDead =
-          (bbErrorMessage?.contains('kedaluwarsa') ?? false) ||
-          (sbErrorMessage?.contains('kedaluwarsa') ?? false);
-      if (isSessionDead) {
+      final fatalError = _resolveFatalFetchError(
+        mode: mode,
+        bbErrorMessage: bbErrorMessage,
+        bbRowsEmpty: bbRows.isEmpty,
+        sbErrorMessage: sbErrorMessage,
+        sbRowsEmpty: sbRows.isEmpty,
+      );
+      if (fatalError != null) {
         return StaffDhkpSyncOutcome(
           blokLabel: blokSummaryLabel,
           tahun: tahun,
-          errorMessage:
-              'Sesi login ke Portal Petugas telah kedaluwarsa. Silakan masuk kembali melalui Menu Petugas sebelum melanjutkan sinkronisasi.',
+          errorMessage: fatalError,
         );
-      }
-
-      if (mode == StaffSyncMode.paidOnly &&
-          sbErrorMessage != null &&
-          sbRows.isEmpty) {
-        return StaffDhkpSyncOutcome(
-          blokLabel: blokSummaryLabel,
-          tahun: tahun,
-          errorMessage: sbErrorMessage,
-        );
-      } else if (mode == StaffSyncMode.full) {
-        if (bbErrorMessage != null &&
-            bbRows.isEmpty &&
-            sbErrorMessage != null &&
-            sbRows.isEmpty) {
-          return StaffDhkpSyncOutcome(
-            blokLabel: blokSummaryLabel,
-            tahun: tahun,
-            errorMessage:
-                'Belum Bayar: $bbErrorMessage; Sudah Bayar: $sbErrorMessage',
-          );
-        } else if (bbErrorMessage != null && bbRows.isEmpty) {
-          return StaffDhkpSyncOutcome(
-            blokLabel: blokSummaryLabel,
-            tahun: tahun,
-            errorMessage: 'Gagal memuat data Belum Bayar: $bbErrorMessage',
-          );
-        } else if (sbErrorMessage != null && sbRows.isEmpty) {
-          return StaffDhkpSyncOutcome(
-            blokLabel: blokSummaryLabel,
-            tahun: tahun,
-            errorMessage: 'Gagal memuat data Sudah Bayar: $sbErrorMessage',
-          );
-        }
       }
 
       // -------------------------------------------------------------
       // PENGOLAHAN DATA KE MEMORI LOKAL SECARA MENYELURUH
       // -------------------------------------------------------------
 
-      // 1. TAHAP BELUM BAYAR:
-      // Memperbarui informasi rincian objek pajak (nama, alamat, luas, NJOP, ketetapan)
-      // untuk NOP yang ada di DHKP lokal dan belum lunas. NOP tidak dikenal di Belum Bayar
-      // diabaikan agar NOP nonaktif/blokir di server tidak mencemari DHKP aktif.
+      // 1. TAHAP BELUM BAYAR: perbarui metadata NOP lokal yang belum lunas; abaikan NOP tak dikenal.
       for (final parsed in bbRows) {
-        final b = nopBlok(parsed.nop);
-        if (!isBlokAllowed(b)) {
-          continue;
-        }
+        if (!isBlokAllowed(nopBlok(parsed.nop))) continue;
 
         final rowTahun = parsed.tahun.isNotEmpty ? parsed.tahun : tahun;
         final key = '${parsed.nop}|$rowTahun';
         final existing = keyToExisting[key];
 
         if (existing != null && !existing.isPaid) {
-          final parsedPbbVal = parseNominalRupiah(parsed.jumlahPbb);
-          final existingPbbVal = existing.jumlahPbbValue;
-          final priorPbb = nopToPriorPbb[parsed.nop] ?? '';
-
-          String resolvedPbb = existing.jumlahPbb;
-          num effectivePbbVal = existingPbbVal;
-          if (parsedPbbVal > 0) {
-            resolvedPbb = formatRupiah(parsedPbbVal);
-            effectivePbbVal = parsedPbbVal;
-          } else if (existingPbbVal > 0) {
-            resolvedPbb = existing.jumlahPbb;
-          } else if (priorPbb.isNotEmpty) {
-            resolvedPbb = formatRupiah(priorPbb);
-            effectivePbbVal = parseNominalRupiah(priorPbb);
-          }
-
-          final updated = existing.copyWith(
-            namaWajibPajak: parsed.namaWp.isNotEmpty
-                ? parsed.namaWp
-                : existing.namaWajibPajak,
-            alamatObjek: parsed.alamatOp.isNotEmpty
-                ? parsed.alamatOp
-                : existing.alamatObjek,
-            alamatWp: parsed.alamatWp.isNotEmpty
-                ? parsed.alamatWp
-                : existing.alamatWp,
-            rtObjek: parsed.rtOp.isNotEmpty ? parsed.rtOp : existing.rtObjek,
-            kecamatan: existing.kecamatan.isNotEmpty
-                ? existing.kecamatan
-                : effKecName,
-            kelurahan: existing.kelurahan.isNotEmpty
-                ? existing.kelurahan
-                : effDesaName,
-            luasBumi: parsed.luasBumi.isNotEmpty
-                ? parsed.luasBumi
-                : existing.luasBumi,
-            njopBumi: parsed.njopBumi.isNotEmpty
-                ? parsed.njopBumi
-                : existing.njopBumi,
-            luasBangunan: parsed.luasBangunan.isNotEmpty
-                ? parsed.luasBangunan
-                : existing.luasBangunan,
-            njopBangunan: parsed.njopBangunan.isNotEmpty
-                ? parsed.njopBangunan
-                : existing.njopBangunan,
+          final (:resolvedPbb, :effectivePbbVal) = _resolveNominal(
+            parsedRaw: parsed.jumlahPbb,
+            existing: existing,
+            priorPbb: nopToPriorPbb[parsed.nop] ?? '',
+            useCleanFormat: false,
+          );
+          final updated = parsed.enrichRecord(
+            existing,
+            kecamatan: effKecName,
+            kelurahan: effDesaName,
             jumlahPbb: resolvedPbb,
-            isTargetPemda:
-                effectivePbbVal >= 2000000 || existing.isTargetPemda,
+            isTargetPemda: effectivePbbVal >= 2000000 || existing.isTargetPemda,
           );
           keyToExisting[key] = updated;
           recordsToUpsertMap[key] = updated;
         }
       }
 
-      // 2. TAHAP SUDAH BAYAR:
-      // Memperbarui status pembayaran menjadi 'Sudah Bayar' beserta seluruh metadata objek,
-      // serta mencatat NOP baru yang terbit dan telah lunas.
+      // 2. TAHAP SUDAH BAYAR: tandai lunas + perkaya metadata + catat NOP baru terbit yang lunas.
       for (final parsed in sbRows) {
-        final b = nopBlok(parsed.nop);
-        if (!isBlokAllowed(b)) {
-          continue;
-        }
+        if (!isBlokAllowed(nopBlok(parsed.nop))) continue;
 
         final rowTahun = parsed.tahun.isNotEmpty ? parsed.tahun : tahun;
         final key = '${parsed.nop}|$rowTahun';
         final existing = keyToExisting[key];
-
         final parsedPbbVal = parseNominalRupiah(parsed.jumlahPbb);
         final priorPbb = nopToPriorPbb[parsed.nop] ?? '';
 
         if (existing != null) {
-          final existingPbbVal = existing.jumlahPbbValue;
-          String resolvedPbb = existing.jumlahPbb;
-          num effectivePbbVal = existingPbbVal;
-
-          if (parsedPbbVal > 0) {
-            resolvedPbb = cleanNominalRupiah(parsedPbbVal);
-            effectivePbbVal = parsedPbbVal;
-          } else if (existingPbbVal > 0) {
-            resolvedPbb = cleanNominalRupiah(existing.jumlahPbb);
-          } else if (priorPbb.isNotEmpty) {
-            resolvedPbb = cleanNominalRupiah(priorPbb);
-            effectivePbbVal = parseNominalRupiah(priorPbb);
-          }
-
+          final (:resolvedPbb, :effectivePbbVal) = _resolveNominal(
+            parsedRaw: parsed.jumlahPbb,
+            existing: existing,
+            priorPbb: priorPbb,
+            useCleanFormat: true,
+          );
           final effTgl = parsed.tanggalBayar.isNotEmpty
               ? parsed.tanggalBayar
               : existing.tanggalBayar;
@@ -1053,38 +528,13 @@ class StaffDhkpSyncService {
               : formatCatatanSudahBayar(effTgl, rowTahun);
 
           if (!existing.isPaid) {
-            final updated = existing.copyWith(
+            final updated = parsed.enrichRecord(
+              existing,
               statusBayar: 'Sudah Bayar',
               tanggalBayar: effTgl,
               jumlahPbb: resolvedPbb,
-              namaWajibPajak: parsed.namaWp.isNotEmpty
-                  ? parsed.namaWp
-                  : existing.namaWajibPajak,
-              alamatObjek: parsed.alamatOp.isNotEmpty
-                  ? parsed.alamatOp
-                  : existing.alamatObjek,
-              alamatWp: parsed.alamatWp.isNotEmpty
-                  ? parsed.alamatWp
-                  : existing.alamatWp,
-              rtObjek: parsed.rtOp.isNotEmpty ? parsed.rtOp : existing.rtObjek,
-              kecamatan: existing.kecamatan.isNotEmpty
-                  ? existing.kecamatan
-                  : effKecName,
-              kelurahan: existing.kelurahan.isNotEmpty
-                  ? existing.kelurahan
-                  : effDesaName,
-              luasBumi: parsed.luasBumi.isNotEmpty
-                  ? parsed.luasBumi
-                  : existing.luasBumi,
-              njopBumi: parsed.njopBumi.isNotEmpty
-                  ? parsed.njopBumi
-                  : existing.njopBumi,
-              luasBangunan: parsed.luasBangunan.isNotEmpty
-                  ? parsed.luasBangunan
-                  : existing.luasBangunan,
-              njopBangunan: parsed.njopBangunan.isNotEmpty
-                  ? parsed.njopBangunan
-                  : existing.njopBangunan,
+              kecamatan: effKecName,
+              kelurahan: effDesaName,
               isTargetPemda:
                   effectivePbbVal >= 2000000 || existing.isTargetPemda,
               catatan: catatanBayar,
@@ -1096,40 +546,14 @@ class StaffDhkpSyncService {
             updatedRecords.add(updated);
           } else {
             alreadyPaidCount++;
-            // Tetap lengkapi metadata bila record Sudah Bayar lokal sebelumnya belum lengkap
-            final enriched = existing.copyWith(
+            final enriched = parsed.enrichRecord(
+              existing,
               tanggalBayar: existing.tanggalBayar.isNotEmpty
                   ? existing.tanggalBayar
                   : effTgl,
               jumlahPbb: resolvedPbb,
-              namaWajibPajak: parsed.namaWp.isNotEmpty
-                  ? parsed.namaWp
-                  : existing.namaWajibPajak,
-              alamatObjek: parsed.alamatOp.isNotEmpty
-                  ? parsed.alamatOp
-                  : existing.alamatObjek,
-              alamatWp: parsed.alamatWp.isNotEmpty
-                  ? parsed.alamatWp
-                  : existing.alamatWp,
-              rtObjek: parsed.rtOp.isNotEmpty ? parsed.rtOp : existing.rtObjek,
-              kecamatan: existing.kecamatan.isNotEmpty
-                  ? existing.kecamatan
-                  : effKecName,
-              kelurahan: existing.kelurahan.isNotEmpty
-                  ? existing.kelurahan
-                  : effDesaName,
-              luasBumi: parsed.luasBumi.isNotEmpty
-                  ? parsed.luasBumi
-                  : existing.luasBumi,
-              njopBumi: parsed.njopBumi.isNotEmpty
-                  ? parsed.njopBumi
-                  : existing.njopBumi,
-              luasBangunan: parsed.luasBangunan.isNotEmpty
-                  ? parsed.luasBangunan
-                  : existing.luasBangunan,
-              njopBangunan: parsed.njopBangunan.isNotEmpty
-                  ? parsed.njopBangunan
-                  : existing.njopBangunan,
+              kecamatan: effKecName,
+              kelurahan: effDesaName,
               isTargetPemda:
                   effectivePbbVal >= 2000000 || existing.isTargetPemda,
             );
@@ -1145,26 +569,13 @@ class StaffDhkpSyncService {
                     ? cleanNominalRupiah(priorPbb)
                     : cleanNominalRupiah(parsed.jumlahPbb));
 
-          final newRecord = BlokRecord(
-            nop: parsed.nop,
-            namaWajibPajak: parsed.namaWp.isNotEmpty
-                ? parsed.namaWp
-                : 'WP Baru (Bapenda)',
+          final newRecord = parsed.toBlokRecord(
             tahunBayar: rowTahun,
-            tanggalBayar: parsed.tanggalBayar,
-            jumlahPbb: finalPbb,
             statusBayar: 'Sudah Bayar',
-            alamatObjek: parsed.alamatOp.isNotEmpty
-                ? parsed.alamatOp
-                : 'Kp. Terdata Server',
-            alamatWp: parsed.alamatWp,
-            rtObjek: parsed.rtOp,
+            jumlahPbb: finalPbb,
             kecamatan: effKecName,
             kelurahan: effDesaName,
-            luasBumi: parsed.luasBumi,
-            njopBumi: parsed.njopBumi,
-            luasBangunan: parsed.luasBangunan,
-            njopBangunan: parsed.njopBangunan,
+            fallbackNamaWp: 'WP Baru (Bapenda)',
             isTargetPemda: parsedPbbVal >= 2000000,
             catatan: 'SPPT Baru terdeteksi dari Portal Petugas',
           );
@@ -1176,7 +587,7 @@ class StaffDhkpSyncService {
         }
       }
 
-      // 3. Simpan seluruh pembaruan sekaligus ke database lokal (upsertAll sudah otomatis menyinkronkan widget beranda)
+      // 3. Simpan seluruh pembaruan sekaligus ke database lokal
       if (recordsToUpsertMap.isNotEmpty) {
         await BlokDataStore.instance.upsertAll(
           recordsToUpsertMap.values.toList(),
@@ -1228,5 +639,71 @@ class StaffDhkpSyncService {
       return errOutcome;
     }
   }
-}
 
+  static String? _resolveFatalFetchError({
+    required StaffSyncMode mode,
+    required String? bbErrorMessage,
+    required bool bbRowsEmpty,
+    required String? sbErrorMessage,
+    required bool sbRowsEmpty,
+  }) {
+    final isSessionDead =
+        (bbErrorMessage?.contains('kedaluwarsa') ?? false) ||
+        (sbErrorMessage?.contains('kedaluwarsa') ?? false);
+    if (isSessionDead) {
+      return 'Sesi login ke Portal Petugas telah kedaluwarsa. Silakan masuk kembali melalui Menu Petugas sebelum melanjutkan sinkronisasi.';
+    }
+
+    if (mode == StaffSyncMode.paidOnly &&
+        sbErrorMessage != null &&
+        sbRowsEmpty) {
+      return sbErrorMessage;
+    }
+
+    if (mode == StaffSyncMode.full) {
+      if (bbErrorMessage != null &&
+          bbRowsEmpty &&
+          sbErrorMessage != null &&
+          sbRowsEmpty) {
+        return 'Belum Bayar: $bbErrorMessage; Sudah Bayar: $sbErrorMessage';
+      }
+      if (bbErrorMessage != null && bbRowsEmpty) {
+        return 'Gagal memuat data Belum Bayar: $bbErrorMessage';
+      }
+      if (sbErrorMessage != null && sbRowsEmpty) {
+        return 'Gagal memuat data Sudah Bayar: $sbErrorMessage';
+      }
+    }
+    return null;
+  }
+
+  static ({String resolvedPbb, num effectivePbbVal}) _resolveNominal({
+    required String parsedRaw,
+    required BlokRecord existing,
+    required String priorPbb,
+    required bool useCleanFormat,
+  }) {
+    final parsedPbbVal = parseNominalRupiah(parsedRaw);
+    final existingPbbVal = existing.jumlahPbbValue;
+    var resolvedPbb = existing.jumlahPbb;
+    num effectivePbbVal = existingPbbVal;
+
+    if (parsedPbbVal > 0) {
+      resolvedPbb = useCleanFormat
+          ? cleanNominalRupiah(parsedPbbVal)
+          : formatRupiah(parsedPbbVal);
+      effectivePbbVal = parsedPbbVal;
+    } else if (existingPbbVal > 0) {
+      resolvedPbb = useCleanFormat
+          ? cleanNominalRupiah(existing.jumlahPbb)
+          : existing.jumlahPbb;
+    } else if (priorPbb.isNotEmpty) {
+      resolvedPbb = useCleanFormat
+          ? cleanNominalRupiah(priorPbb)
+          : formatRupiah(priorPbb);
+      effectivePbbVal = parseNominalRupiah(priorPbb);
+    }
+
+    return (resolvedPbb: resolvedPbb, effectivePbbVal: effectivePbbVal);
+  }
+}

@@ -1,16 +1,15 @@
+import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:image_picker/image_picker.dart';
-
-import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_storage.dart';
 import 'blok_data_store.dart';
 import 'check_mode.dart';
-import 'cianjur_wilayah_data.dart';
 import 'feature_tour/feature_tour.dart';
+import 'lookup/base_lookup_view_state.dart';
+import 'lookup/captcha_section.dart';
+import 'lookup/ocr_scan_flow.dart';
 import 'nop_helper.dart';
 import 'nop_scanner.dart';
 import 'pbb/check_result_cards.dart';
@@ -19,6 +18,7 @@ import 'tagihan_result.dart';
 import 'ui/app_design_system.dart';
 import 'unity_lerp_widgets.dart';
 import 'user_friendly_error.dart';
+import 'wilayah/quick_wilayah_bar.dart';
 
 class CheckFormView extends StatefulWidget {
   final CheckMode mode;
@@ -36,6 +36,7 @@ class CheckFormView extends StatefulWidget {
   final GlobalKey? emergencyFabKey;
   final bool isActive;
   final ValueChanged<VoidCallback>? onRegisterShowTour;
+  final ValueChanged<LookupTabController>? onRegisterController;
 
   const CheckFormView({
     super.key,
@@ -53,13 +54,14 @@ class CheckFormView extends StatefulWidget {
     this.emergencyFabKey,
     this.isActive = true,
     this.onRegisterShowTour,
+    this.onRegisterController,
   });
 
   @override
-  State<CheckFormView> createState() => _CheckFormViewState();
+  State<CheckFormView> createState() => CheckFormViewState();
 }
 
-class _CheckFormViewState extends State<CheckFormView> {
+class CheckFormViewState extends BaseLookupViewState<CheckFormView> {
   late final PbbClient _client;
   final _nopScanner = NopScanner();
   final _blokController = TextEditingController();
@@ -67,11 +69,10 @@ class _CheckFormViewState extends State<CheckFormView> {
   final _tahunController = TextEditingController(
     text: DateTime.now().year.toString(),
   );
-  final _captchaController = TextEditingController();
+  final _captcha = CaptchaController();
   final _blokFocusNode = FocusNode();
   final _wilayahFocusNode = FocusNode();
   final _tahunFocusNode = FocusNode();
-  final _captchaFocusNode = FocusNode();
   late final ScrollController _scrollController =
       widget.scrollController ?? ScrollController();
 
@@ -83,8 +84,6 @@ class _CheckFormViewState extends State<CheckFormView> {
   final _captchaInputKey = GlobalKey(debugLabel: 'tour_captcha_input');
   final _submitButtonKey = GlobalKey(debugLabel: 'tour_submit_cek');
 
-  Uint8List? _captchaBytes;
-  bool _loadingCaptcha = false;
   bool _scanningOcr = false;
   bool _ready = true;
   bool _submitting = false;
@@ -95,56 +94,62 @@ class _CheckFormViewState extends State<CheckFormView> {
   String? _blokError;
   String? _wilayahError;
   String? _tahunError;
-  String? _captchaError;
+
+  @override
+  bool get isTabActive => widget.isActive;
+
+  @override
+  bool wasTabActive(CheckFormView oldWidget) => oldWidget.isActive;
+
+  @override
+  String get tourId => widget.mode == CheckMode.tagihan
+      ? 'check_tagihan_view'
+      : 'check_status_bayar_view';
+
+  @override
+  GlobalKey? get emergencyFabKey => widget.emergencyFabKey;
+
+  @override
+  bool get autoStartTourOnInit => false;
+
+  @override
+  bool get canAutoStartTour => _ready;
+
+  @override
+  bool get autoTourFullMode => widget.mode == CheckMode.tagihan;
+
+  @override
+  ScrollController? get lookupScrollController => _scrollController;
+
+  @override
+  ValueChanged<LookupTabController>? get controllerRegistrar =>
+      widget.onRegisterController;
+
+  @override
+  ValueChanged<VoidCallback>? get legacyTourRegistrar =>
+      widget.onRegisterShowTour;
 
   @override
   void initState() {
     super.initState();
-    activeWilayahRevision.addListener(_onWilayahChanged);
-    _loadSavedWilayah();
+    unawaited(initActiveWilayah());
     _client = widget.client ?? PbbClient();
     _blokController.text = widget.initialBlok ?? '';
     _wilayahController.text = widget.initialWilayah ?? '';
     if (widget.initialTahun != null) {
       _tahunController.text = widget.initialTahun!;
     }
-    widget.onRegisterShowTour?.call(showTour);
     _loadCaptcha();
-  }
-
-  void _onWilayahChanged() {
-    if (mounted) setState(() {});
-  }
-
-  Future<void> _loadSavedWilayah() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final kec = prefs.getString('startup_kec_code');
-      final kel = prefs.getString('startup_kel_code');
-      final desa = prefs.getString('startup_desa_name');
-      if (kec != null && kel != null) {
-        final kecObj = findKecamatanByCode(kec);
-        setActiveWilayah(
-          kecCode: kec,
-          kelCode: kel,
-          desaName:
-              desa ?? (kecObj != null ? lookupCatalogDesaName(kec, kel) : null),
-          kecName: kecObj?.name,
-        );
-      }
-    } catch (_) {}
   }
 
   @override
   void didUpdateWidget(CheckFormView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.onRegisterShowTour != widget.onRegisterShowTour) {
-      widget.onRegisterShowTour?.call(showTour);
-    }
     if (oldWidget.mode != widget.mode) {
       if (_scrollController.hasClients) {
         _scrollController.jumpTo(0);
       }
+      _captcha.setFieldError(null);
       setState(() {
         _statusBayarResult = null;
         _tagihanResult = null;
@@ -152,67 +157,57 @@ class _CheckFormViewState extends State<CheckFormView> {
         _blokError = null;
         _wilayahError = null;
         _tahunError = null;
-        _captchaError = null;
       });
       _loadCaptcha();
-    } else if (!oldWidget.isActive && widget.isActive && _ready) {
-      _maybeStartAutoTour();
     }
   }
 
   @override
   void dispose() {
-    activeWilayahRevision.removeListener(_onWilayahChanged);
     _blokController.dispose();
     _wilayahController.dispose();
     _tahunController.dispose();
-    _captchaController.dispose();
+    _captcha.dispose();
     _blokFocusNode.dispose();
     _wilayahFocusNode.dispose();
     _tahunFocusNode.dispose();
-    _captchaFocusNode.dispose();
     if (widget.scrollController == null) {
       _scrollController.dispose();
     }
     super.dispose();
   }
 
+  void _applyScannedNop(String nop, {required String snackbarMessage}) {
+    final blok = nopBlok(nop);
+    final wilayah = nopWilayah(nop);
+    _blokController.text = int.tryParse(blok)?.toString() ?? blok;
+    _wilayahController.text = int.tryParse(wilayah)?.toString() ?? wilayah;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(snackbarMessage)));
+  }
+
   /// Pindai gambar (kamera atau galeri) lalu isi kolom Blok & Nomor Wilayah
-  /// dari NOP pertama yang berhasil dikenali OCR.
+  /// dari NOP yang berhasil dikenali OCR.
   Future<void> _scanAndFill() async {
     if (!isMobilePlatform) return;
-    // Pilih sumber gambar
-    final source = await showDialog<ImageSource>(
-      context: context,
-      builder: (ctx) => SimpleDialog(
-        title: const Text('Scan NOP dari Dokumen'),
-        children: [
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(ctx, ImageSource.camera),
-            child: const ListTile(
-              leading: Icon(Icons.camera_alt_outlined),
-              title: Text('Kamera'),
-            ),
-          ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(ctx, ImageSource.gallery),
-            child: const ListTile(
-              leading: Icon(Icons.photo_library_outlined),
-              title: Text('Galeri'),
-            ),
-          ),
-        ],
-      ),
-    );
-    if (source == null || !mounted) return;
 
-    setState(() {
-      _scanningOcr = true;
-      _errorText = null;
-    });
     try {
-      final nops = await _nopScanner.scan(source: source);
-      if (!mounted) return;
+      final outcome = await OcrScanFlow.pickAndScan<List<String>>(
+        context: context,
+        sourceDialogTitle: 'Scan NOP dari Dokumen',
+        scan: (source) => _nopScanner.scan(source: source),
+        onStart: () => setState(() {
+          _scanningOcr = true;
+          _errorText = null;
+        }),
+        onFinish: () {
+          if (mounted) setState(() => _scanningOcr = false);
+        },
+      );
+      if (outcome.cancelled || !mounted) return;
+
+      final nops = outcome.data;
       if (nops == null || nops.isEmpty) {
         setState(() => _errorText = 'NOP tidak ditemukan pada dokumen.');
         return;
@@ -220,159 +215,28 @@ class _CheckFormViewState extends State<CheckFormView> {
 
       if (nops.length == 1) {
         final nop = nops.first;
-        final blok = nopBlok(nop);
-        final wilayah = nopWilayah(nop);
-        _blokController.text = int.tryParse(blok)?.toString() ?? blok;
-        _wilayahController.text = int.tryParse(wilayah)?.toString() ?? wilayah;
+        _applyScannedNop(nop, snackbarMessage: 'NOP berhasil dideteksi: $nop');
+        return;
+      }
 
-        ScaffoldMessenger.of(
+      if (widget.mode == CheckMode.tagihan) {
+        final selectedNop = await OcrScanFlow.pickCandidate<String>(
           context,
-        ).showSnackBar(SnackBar(content: Text('NOP berhasil dideteksi: $nop')));
+          candidates: nops,
+          title: 'Pilih NOP',
+          message:
+              'Lebih dari 1 NOP ditemukan dari dokumen.\nPilih NOP mana yang ingin Anda cek:',
+          labelBuilder: (n, index) => '${index + 1}. $n',
+          confirmLabel: 'Lanjutkan',
+          itemTextStyle: const TextStyle(fontSize: 14),
+        );
+        if (!mounted || selectedNop == null) return;
+        _applyScannedNop(
+          selectedNop,
+          snackbarMessage: 'NOP dipilih: $selectedNop',
+        );
       } else {
-        if (widget.mode == CheckMode.tagihan) {
-          final selectedNop = await showDialog<String>(
-            context: context,
-            builder: (ctx) {
-              String? tempSelected;
-              return StatefulBuilder(
-                builder: (context, setState) {
-                  return AlertDialog(
-                    title: const Text('Pilih NOP'),
-                    content: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Lebih dari 1 NOP ditemukan dari dokumen.\n'
-                          'Pilih NOP mana yang ingin Anda cek:',
-                        ),
-                        const SizedBox(height: 12),
-                        Container(
-                          width: 300,
-                          height: 200,
-                          decoration: BoxDecoration(
-                            border: Border.all(
-                              color: Theme.of(context).dividerColor,
-                            ),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: RadioGroup<String>(
-                            groupValue: tempSelected,
-                            onChanged: (value) {
-                              setState(() => tempSelected = value);
-                            },
-                            child: ListView.builder(
-                              itemCount: nops.length,
-                              itemBuilder: (context, index) {
-                                final n = nops[index];
-                                return RadioListTile<String>(
-                                  value: n,
-                                  title: Text(
-                                    '${index + 1}. $n',
-                                    style: const TextStyle(fontSize: 14),
-                                  ),
-                                  contentPadding: const EdgeInsets.only(
-                                    left: 8,
-                                    right: 8,
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(ctx, null),
-                        child: const Text('Batal'),
-                      ),
-                      FilledButton(
-                        onPressed: tempSelected == null
-                            ? null
-                            : () => Navigator.pop(ctx, tempSelected),
-                        child: const Text('Lanjutkan'),
-                      ),
-                    ],
-                  );
-                },
-              );
-            },
-          );
-          if (!mounted) return;
-          if (selectedNop != null) {
-            final blok = nopBlok(selectedNop);
-            final wilayah = nopWilayah(selectedNop);
-            _blokController.text = int.tryParse(blok)?.toString() ?? blok;
-            _wilayahController.text =
-                int.tryParse(wilayah)?.toString() ?? wilayah;
-
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('NOP dipilih: $selectedNop')),
-            );
-          }
-        } else {
-          // Di mode Status Bayar, tawarkan pindah ke Cek Massal
-          final checkMassal = await showDialog<bool>(
-            context: context,
-            builder: (ctx) => AlertDialog(
-              title: const Text('Lebih dari 1 NOP Ditemukan'),
-              content: Text(
-                'Ada ${nops.length} NOP yang berhasil dibaca dari dokumen.\n\n'
-                'Apakah Anda ingin memasukkan semuanya ke menu "Cek Massal" '
-                'untuk dicek secara massal?',
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx, false),
-                  child: const Text('Tidak, pakai NOP pertama saja'),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.pop(ctx, true),
-                  child: const Text('Ya, cek massal'),
-                ),
-              ],
-            ),
-          );
-          if (!mounted) return;
-
-          if (checkMassal == true) {
-            // Tambahkan ke file draft NOP untuk ImportView
-            final dir = await AppStorage.getDataDirectory();
-            final file = File('${dir.path}/draft_nop.txt');
-            final existing = await file.exists()
-                ? await file.readAsString()
-                : '';
-            final existingSet = existing
-                .split(RegExp(r'[,\n\r]+'))
-                .map((e) => e.trim())
-                .where((e) => e.isNotEmpty)
-                .toSet();
-
-            final toAdd = nops.where((n) => !existingSet.contains(n)).toList();
-            if (toAdd.isNotEmpty) {
-              final newContent = [
-                existing.trim(),
-                ...toAdd,
-              ].where((e) => e.isNotEmpty).join('\n');
-              await file.writeAsString(newContent);
-            }
-
-            if (!mounted) return;
-            widget.onImportPressed();
-          } else if (checkMassal == false) {
-            final nop = nops.first;
-            final blok = nopBlok(nop);
-            final wilayah = nopWilayah(nop);
-            _blokController.text = int.tryParse(blok)?.toString() ?? blok;
-            _wilayahController.text =
-                int.tryParse(wilayah)?.toString() ?? wilayah;
-
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Dipakai NOP pertama: $nop')),
-            );
-          }
-        }
+        await _handleMultipleStatusBayarNops(nops);
       }
     } catch (e) {
       if (mounted) {
@@ -384,71 +248,92 @@ class _CheckFormViewState extends State<CheckFormView> {
           ),
         );
       }
-    } finally {
-      if (mounted) setState(() => _scanningOcr = false);
     }
   }
 
-  Future<void> _loadCaptcha({bool clearError = true}) async {
-    setState(() {
-      _loadingCaptcha = true;
-      if (clearError) _errorText = null;
-    });
-    try {
-      final bytes = await _client.fetchCaptchaImage(widget.mode);
-      if (!mounted) return;
-      setState(() => _captchaBytes = bytes);
-    } catch (e) {
-      if (!mounted) return;
-      setState(
-        () => _errorText = friendlyErrorMessage(
-          e,
-          fallback:
-              'Gagal memuat gambar kode. Periksa koneksi internet lalu coba lagi.',
-        ),
-      );
-    } finally {
-      if (mounted) {
-        setState(() {
-          _loadingCaptcha = false;
-          _ready = true;
-        });
-        if (widget.isActive) {
-          _maybeStartAutoTour();
-        }
-      }
-    }
-  }
-
-  void _maybeStartAutoTour() {
-    if (!mounted || !widget.isActive || !_ready) return;
-    if (widget.mode == CheckMode.tagihan) {
-      FeatureTourController.startTourIfNeeded(
-        context: context,
-        tourId: 'check_tagihan_view',
-        steps: _buildTourSteps(fullTour: true),
-      );
-    } else {
-      FeatureTourController.startTourIfNeeded(
-        context: context,
-        tourId: 'check_status_bayar_view',
-        steps: _buildTourSteps(fullTour: false),
-      );
-    }
-  }
-
-  void showTour() {
-    if (!mounted || !_ready) return;
-    FeatureTourController.showTour(
+  Future<void> _handleMultipleStatusBayarNops(List<String> nops) async {
+    final checkMassal = await showDialog<bool>(
       context: context,
-      tourId: widget.mode == CheckMode.tagihan
-          ? 'check_tagihan_view'
-          : 'check_status_bayar_view',
-      steps: _buildTourSteps(fullTour: true),
+      builder: (ctx) => AlertDialog(
+        title: const Text('Lebih dari 1 NOP Ditemukan'),
+        content: Text(
+          'Ada ${nops.length} NOP yang berhasil dibaca dari dokumen.\n\n'
+          'Apakah Anda ingin memasukkan semuanya ke menu "Cek Massal" '
+          'untuk dicek secara massal?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Tidak, pakai NOP pertama saja'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Ya, cek massal'),
+          ),
+        ],
+      ),
     );
+    if (!mounted) return;
+
+    if (checkMassal == true) {
+      final dir = await AppStorage.getDataDirectory();
+      final file = File('${dir.path}/draft_nop.txt');
+      final existing = await file.exists() ? await file.readAsString() : '';
+      final existingSet = existing
+          .split(RegExp(r'[,\n\r]+'))
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toSet();
+
+      final toAdd = nops.where((n) => !existingSet.contains(n)).toList();
+      if (toAdd.isNotEmpty) {
+        final newContent = [
+          existing.trim(),
+          ...toAdd,
+        ].where((e) => e.isNotEmpty).join('\n');
+        await file.writeAsString(newContent);
+      }
+
+      if (!mounted) return;
+      widget.onImportPressed();
+    } else if (checkMassal == false) {
+      final nop = nops.first;
+      _applyScannedNop(nop, snackbarMessage: 'Dipakai NOP pertama: $nop');
+    }
   }
 
-  List<FeatureTourStep> _buildTourSteps({required bool fullTour}) {
+  Future<void> _loadCaptcha({
+    bool clearError = true,
+    bool spinRefreshIcon = false,
+  }) async {
+    if (clearError && _errorText != null) {
+      setState(() => _errorText = null);
+    }
+    await _captcha.load(
+      () => _client.fetchCaptchaImage(widget.mode),
+      spinRefreshIcon: spinRefreshIcon,
+      onError: (e) {
+        if (!mounted) return;
+        setState(
+          () => _errorText = friendlyErrorMessage(
+            e,
+            fallback:
+                'Gagal memuat gambar kode. Periksa koneksi internet lalu coba lagi.',
+          ),
+        );
+      },
+    );
+    if (!mounted) return;
+    if (!_ready) {
+      setState(() => _ready = true);
+    }
+    if (widget.isActive) {
+      maybeStartAutoTour();
+    }
+  }
+
+  @override
+  List<FeatureTourStep> buildTourSteps({bool fullTour = true}) {
     final isTagihan = widget.mode == CheckMode.tagihan;
     final currentYear = DateTime.now().year;
     final supportsVa = Platform.isAndroid;
@@ -578,35 +463,23 @@ class _CheckFormViewState extends State<CheckFormView> {
       );
     }
 
-    if (isMobilePlatform && widget.emergencyFabKey?.currentContext != null) {
-      steps.add(
-        FeatureTourStep(
-          targetKey: widget.emergencyFabKey!,
-          title: 'Kontak Darurat 112 Cianjur',
-          description:
-              'Akses cepat ke Cianjur Siaga 112, Polres, BPBD, RSUD/PSC 119, Damkar, PLN, SP4N-LAPOR!, serta kontak darurat desa.',
-          actionHint:
-              'Kontak darurat desa tambahan otomatis tersinkron ke akun Google.',
-          icon: Icons.emergency_rounded,
-        ),
-      );
-    }
-
-    if (fullTour && widget.headerSettingsKey != null) {
-      steps.add(
-        FeatureTourStep(
-          targetKey: widget.headerSettingsKey!,
-          title: 'Pengaturan Aplikasi',
-          description:
-              'Buka Pengaturan untuk mengatur tema tampilan, keamanan, pencadangan, dan wilayah kerja, atau mengulang panduan fitur.',
-          actionHint:
-              'Ketuk ikon tanda tanya (?) di sebelahnya kapan saja untuk membuka panduan layar aktif.',
-          icon: Icons.settings_outlined,
-        ),
-      );
-    }
-
     return steps;
+  }
+
+  @override
+  List<FeatureTourStep> buildTrailingTourSteps({bool fullTour = true}) {
+    if (!fullTour || widget.headerSettingsKey == null) return const [];
+    return [
+      FeatureTourStep(
+        targetKey: widget.headerSettingsKey!,
+        title: 'Pengaturan Aplikasi',
+        description:
+            'Buka Pengaturan untuk mengatur tema tampilan, keamanan, pencadangan, dan wilayah kerja, atau mengulang panduan fitur.',
+        actionHint:
+            'Ketuk ikon tanda tanya (?) di sebelahnya kapan saja untuk membuka panduan layar aktif.',
+        icon: Icons.settings_outlined,
+      ),
+    ];
   }
 
   void _scrollAfterResult() {
@@ -656,7 +529,7 @@ class _CheckFormViewState extends State<CheckFormView> {
     if (widget.mode == CheckMode.statusBayar) {
       _tahunFocusNode.requestFocus();
     } else {
-      _captchaFocusNode.requestFocus();
+      _captcha.requestFocus();
     }
   }
 
@@ -673,7 +546,7 @@ class _CheckFormViewState extends State<CheckFormView> {
         _errorText = null;
       });
     }
-    _captchaFocusNode.requestFocus();
+    _captcha.requestFocus();
   }
 
   Future<void> _submit() async {
@@ -685,7 +558,7 @@ class _CheckFormViewState extends State<CheckFormView> {
     );
     final tahun = _tahunController.text.trim();
     final tahunDigits = tahun.replaceAll(RegExp(r'[^0-9]'), '');
-    final manualCaptcha = _captchaController.text.trim();
+    final manualCaptcha = _captcha.code;
 
     final blokError = blokDigits.isEmpty ? 'Data belum diisi' : null;
     final wilayahError = wilayahDigits.isEmpty ? 'Data belum diisi' : null;
@@ -713,11 +586,11 @@ class _CheckFormViewState extends State<CheckFormView> {
         tahunError != null ||
         captchaError != null ||
         nop.isEmpty) {
+      _captcha.setFieldError(captchaError);
       setState(() {
         _blokError = blokError;
         _wilayahError = wilayahError;
         _tahunError = tahunError;
-        _captchaError = captchaError;
         _errorText = 'Lengkapi dulu semua kolom yang wajib diisi.';
         _validationShakeTrigger++;
       });
@@ -728,17 +601,17 @@ class _CheckFormViewState extends State<CheckFormView> {
       } else if (tahunError != null) {
         _tahunFocusNode.requestFocus();
       } else if (captchaError != null) {
-        _captchaFocusNode.requestFocus();
+        _captcha.requestFocus();
       }
       return;
     }
 
-    FocusScope.of(context).unfocus(); // Singkirkan keyboard saat mulai cek
+    FocusScope.of(context).unfocus();
+    _captcha.setFieldError(null);
     setState(() {
       _blokError = null;
       _wilayahError = null;
       _tahunError = null;
-      _captchaError = null;
     });
 
     await _submitManual(nop: nop, tahun: tahunDigits, captcha: manualCaptcha);
@@ -766,11 +639,12 @@ class _CheckFormViewState extends State<CheckFormView> {
         if (!mounted) return;
         setState(() => _statusBayarResult = result);
         if (result.isPaid) {
-          final outcome = await _recordIfInWilayah(
-            nop: nop,
-            tahun: tahun,
-            result: result,
-          );
+          final outcome = await BlokDataStore.instance
+              .updateStatusBayarFromCheck(
+                nop: nop,
+                tahun: tahun,
+                result: result,
+              );
           if (!mounted) return;
           if (outcome != null) {
             final msg = outcome.changedFromUnpaid
@@ -806,17 +680,17 @@ class _CheckFormViewState extends State<CheckFormView> {
         setState(() => _tagihanResult = result);
       }
 
-      _captchaController.clear();
+      _captcha.clearInput();
       await _loadCaptcha();
       _scrollAfterResult();
     } on CaptchaError catch (e) {
       if (!mounted) return;
       setState(() => _errorText = e.message);
-      _captchaController.clear();
+      _captcha.clearInput();
       await Future<void>.delayed(const Duration(seconds: 1));
       if (!mounted) return;
       await _loadCaptcha(clearError: false);
-      if (mounted) _captchaFocusNode.requestFocus();
+      if (mounted) _captcha.requestFocus();
     } catch (e) {
       if (!mounted) return;
       setState(
@@ -828,19 +702,6 @@ class _CheckFormViewState extends State<CheckFormView> {
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
-  }
-
-  /// Catat / perbarui hasil "Sudah Bayar" ke Buku Catatan Data DHKP.
-  Future<DhkpCheckUpdateOutcome?> _recordIfInWilayah({
-    required String nop,
-    required String tahun,
-    required PbbResult result,
-  }) async {
-    return await BlokDataStore.instance.updateStatusBayarFromCheck(
-      nop: nop,
-      tahun: tahun,
-      result: result,
-    );
   }
 
   @override
@@ -933,170 +794,9 @@ class _CheckFormViewState extends State<CheckFormView> {
                         ],
                       ),
                       const SizedBox(height: 14),
-                      _buildQuickWilayahSelector(context),
+                      const QuickWilayahBar(),
                       const SizedBox(height: 14),
-                      LayoutBuilder(
-                        builder: (context, inputConstraints) {
-                          final isCompactInput =
-                              inputConstraints.maxWidth < 460;
-                          final fieldsRow = Row(
-                            key: _blokWilayahInputKey,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(
-                                flex: 2,
-                                child: TextField(
-                                  controller: _blokController,
-                                  focusNode: _blokFocusNode,
-                                  textInputAction: TextInputAction.next,
-                                  onEditingComplete: () {},
-                                  decoration: InputDecoration(
-                                    labelText: 'Blok',
-                                    hintText: 'Contoh: 17',
-                                    border: const OutlineInputBorder(),
-                                    counterText: '',
-                                    errorText: _blokError,
-                                    errorMaxLines: 2,
-                                  ),
-                                  keyboardType: TextInputType.number,
-                                  maxLength: 3,
-                                  onChanged: (val) {
-                                    if (_blokError != null &&
-                                        val
-                                            .replaceAll(RegExp(r'[^0-9]'), '')
-                                            .isNotEmpty) {
-                                      setState(() => _blokError = null);
-                                    }
-                                  },
-                                  onSubmitted: (_) => _handleBlokSubmitted(),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                flex: 3,
-                                child: TextField(
-                                  controller: _wilayahController,
-                                  focusNode: _wilayahFocusNode,
-                                  textInputAction: TextInputAction.next,
-                                  onEditingComplete: () {},
-                                  decoration: InputDecoration(
-                                    labelText: 'Nomor Wilayah',
-                                    hintText: 'Contoh: 154',
-                                    border: const OutlineInputBorder(),
-                                    counterText: '',
-                                    errorText: _wilayahError,
-                                    errorMaxLines: 2,
-                                  ),
-                                  keyboardType: TextInputType.number,
-                                  maxLength: 4,
-                                  onChanged: (val) {
-                                    if (_wilayahError != null &&
-                                        val
-                                            .replaceAll(RegExp(r'[^0-9]'), '')
-                                            .isNotEmpty) {
-                                      setState(() => _wilayahError = null);
-                                    }
-                                  },
-                                  onSubmitted: (_) => _handleWilayahSubmitted(),
-                                ),
-                              ),
-                            ],
-                          );
-
-                          if (!isCompactInput) {
-                            return Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Expanded(child: fieldsRow),
-                                if (isMobilePlatform) ...[
-                                  const SizedBox(width: 8),
-                                  _scanningOcr
-                                      ? const Padding(
-                                          padding: EdgeInsets.all(12),
-                                          child: SizedBox(
-                                            width: 24,
-                                            height: 24,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2,
-                                            ),
-                                          ),
-                                        )
-                                      : IconButton.filledTonal(
-                                          key: _scanButtonKey,
-                                          onPressed: _scanAndFill,
-                                          icon: const Icon(
-                                            Icons.document_scanner_outlined,
-                                          ),
-                                          tooltip:
-                                              'Pindai Nomor dari Foto SPPT',
-                                        ),
-                                ],
-                                if (!isTagihan) ...[
-                                  const SizedBox(width: 8),
-                                  IconButton.filledTonal(
-                                    key: _importButtonKey,
-                                    onPressed: widget.onImportPressed,
-                                    icon: const Icon(Icons.upload_file),
-                                    tooltip: 'Periksa Banyak Data dari File',
-                                  ),
-                                ],
-                              ],
-                            );
-                          }
-
-                          return Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              fieldsRow,
-                              if (isMobilePlatform || !isTagihan) ...[
-                                const SizedBox(height: 10),
-                                Row(
-                                  children: [
-                                    if (isMobilePlatform)
-                                      Expanded(
-                                        child: FilledButton.tonalIcon(
-                                          key: _scanButtonKey,
-                                          onPressed: _scanningOcr
-                                              ? null
-                                              : _scanAndFill,
-                                          icon: _scanningOcr
-                                              ? const SizedBox(
-                                                  width: 18,
-                                                  height: 18,
-                                                  child:
-                                                      CircularProgressIndicator(
-                                                        strokeWidth: 2,
-                                                      ),
-                                                )
-                                              : const Icon(
-                                                  Icons
-                                                      .document_scanner_outlined,
-                                                  size: 18,
-                                                ),
-                                          label: const Text('Pindai SPPT'),
-                                        ),
-                                      ),
-                                    if (isMobilePlatform && !isTagihan)
-                                      const SizedBox(width: 8),
-                                    if (!isTagihan)
-                                      Expanded(
-                                        child: FilledButton.tonalIcon(
-                                          key: _importButtonKey,
-                                          onPressed: widget.onImportPressed,
-                                          icon: const Icon(
-                                            Icons.upload_file,
-                                            size: 18,
-                                          ),
-                                          label: const Text('Impor Berkas'),
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ],
-                            ],
-                          );
-                        },
-                      ),
+                      _buildNopInputs(isTagihan: isTagihan),
                       const SizedBox(height: 6),
                       Text(
                         'Cukup isi angka tanpa nol di depan (contoh: Blok 1, Nomor 1).',
@@ -1104,7 +804,7 @@ class _CheckFormViewState extends State<CheckFormView> {
                           color: scheme.onSurfaceVariant,
                         ),
                       ),
-                      if (widget.mode == CheckMode.statusBayar) ...[
+                      if (!isTagihan) ...[
                         const SizedBox(height: 14),
                         TextField(
                           key: _tahunInputKey,
@@ -1131,82 +831,20 @@ class _CheckFormViewState extends State<CheckFormView> {
                         ),
                       ],
                       const SizedBox(height: 18),
-                      Column(
-                        key: _captchaAreaKey,
-                        children: [
-                          Center(
-                            child: _loadingCaptcha
-                                ? const Padding(
-                                    padding: EdgeInsets.all(24),
-                                    child: CircularProgressIndicator(),
-                                  )
-                                : _captchaBytes != null
-                                ? Container(
-                                    decoration: BoxDecoration(
-                                      border: Border.all(
-                                        color: scheme.outlineVariant,
-                                      ),
-                                      borderRadius: BorderRadius.circular(10),
-                                    ),
-                                    clipBehavior: Clip.antiAlias,
-                                    child: Image.memory(
-                                      _captchaBytes!,
-                                      height: 84,
-                                    ),
-                                  )
-                                : const Text('Gambar kode belum muncul'),
-                          ),
-                          const SizedBox(height: 6),
-                          Center(
-                            child: TextButton.icon(
-                              onPressed: _loadingCaptcha || _submitting
-                                  ? null
-                                  : () => _loadCaptcha(),
-                              icon: const Icon(Icons.refresh, size: 18),
-                              label: const Text('Ganti Kode Gambar'),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      ValueListenableBuilder<TextEditingValue>(
-                        valueListenable: _captchaController,
-                        builder: (context, value, _) {
-                          return TextField(
-                            key: _captchaInputKey,
-                            controller: _captchaController,
-                            focusNode: _captchaFocusNode,
-                            textInputAction: TextInputAction.go,
-                            onEditingComplete: () {},
-                            textCapitalization: TextCapitalization.none,
-                            autocorrect: false,
-                            enableSuggestions: false,
-                            decoration: InputDecoration(
-                              labelText: 'Kode Verifikasi',
-                              hintText: 'Ketik huruf pada gambar di atas',
-                              border: const OutlineInputBorder(),
-                              errorText: _captchaError,
-                              errorMaxLines: 2,
-                              suffixIcon: value.text.isNotEmpty
-                                  ? IconButton(
-                                      icon: const Icon(Icons.clear, size: 20),
-                                      tooltip: 'Hapus teks',
-                                      onPressed: () {
-                                        _captchaController.clear();
-                                        _captchaFocusNode.requestFocus();
-                                      },
-                                    )
-                                  : null,
-                            ),
-                            onChanged: (val) {
-                              if (_captchaError != null &&
-                                  val.trim().isNotEmpty) {
-                                setState(() => _captchaError = null);
-                              }
-                            },
-                            onSubmitted: (_) => _submitting ? null : _submit(),
-                          );
-                        },
+                      CaptchaVerificationSection(
+                        controller: _captcha,
+                        captchaAreaKey: _captchaAreaKey,
+                        captchaInputKey: _captchaInputKey,
+                        busy: _submitting,
+                        refreshLabel: 'Ganti Kode Gambar',
+                        inputLabel: 'Kode Verifikasi',
+                        inputHint: 'Ketik huruf pada gambar di atas',
+                        showClearButton: true,
+                        wrappedCard: false,
+                        imageHeight: 84,
+                        textInputAction: TextInputAction.go,
+                        onRefresh: () => _loadCaptcha(spinRefreshIcon: true),
+                        onSubmitted: _submit,
                       ),
                       if (_errorText != null) ...[
                         const SizedBox(height: 14),
@@ -1280,267 +918,148 @@ class _CheckFormViewState extends State<CheckFormView> {
     );
   }
 
-  Widget _buildQuickWilayahSelector(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6)),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.location_on_rounded, size: 18, color: scheme.primary),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text.rich(
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              TextSpan(
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurface,
+  Widget _buildNopInputs({required bool isTagihan}) {
+    return LayoutBuilder(
+      builder: (context, inputConstraints) {
+        final isCompactInput = inputConstraints.maxWidth < 460;
+        final fieldsRow = Row(
+          key: _blokWilayahInputKey,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              flex: 2,
+              child: TextField(
+                controller: _blokController,
+                focusNode: _blokFocusNode,
+                textInputAction: TextInputAction.next,
+                onEditingComplete: () {},
+                decoration: InputDecoration(
+                  labelText: 'Blok',
+                  hintText: 'Contoh: 17',
+                  border: const OutlineInputBorder(),
+                  counterText: '',
+                  errorText: _blokError,
+                  errorMaxLines: 2,
                 ),
-                children: [
-                  TextSpan(
-                    text: 'Wilayah: ',
-                    style: TextStyle(color: scheme.onSurfaceVariant),
-                  ),
-                  TextSpan(
-                    text: 'Kec. $activeKecamatanName • ',
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  TextSpan(
-                    text: 'Desa $activeDesaName ',
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      color: scheme.primary,
-                    ),
-                  ),
-                  TextSpan(
-                    text: '($activeNopPrefix)',
-                    style: TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 11,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
+                keyboardType: TextInputType.number,
+                maxLength: 3,
+                onChanged: (val) {
+                  if (_blokError != null &&
+                      val.replaceAll(RegExp(r'[^0-9]'), '').isNotEmpty) {
+                    setState(() => _blokError = null);
+                  }
+                },
+                onSubmitted: (_) => _handleBlokSubmitted(),
               ),
             ),
-          ),
-          const SizedBox(width: 8),
-          InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: () => _showSwitchDesaBottomSheet(context),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: scheme.primary.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    'Ganti Desa',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                      color: scheme.primary,
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  Icon(
-                    Icons.arrow_drop_down_rounded,
-                    size: 18,
-                    color: scheme.primary,
-                  ),
-                ],
+            const SizedBox(width: 8),
+            Expanded(
+              flex: 3,
+              child: TextField(
+                controller: _wilayahController,
+                focusNode: _wilayahFocusNode,
+                textInputAction: TextInputAction.next,
+                onEditingComplete: () {},
+                decoration: InputDecoration(
+                  labelText: 'Nomor Wilayah',
+                  hintText: 'Contoh: 154',
+                  border: const OutlineInputBorder(),
+                  counterText: '',
+                  errorText: _wilayahError,
+                  errorMaxLines: 2,
+                ),
+                keyboardType: TextInputType.number,
+                maxLength: 4,
+                onChanged: (val) {
+                  if (_wilayahError != null &&
+                      val.replaceAll(RegExp(r'[^0-9]'), '').isNotEmpty) {
+                    setState(() => _wilayahError = null);
+                  }
+                },
+                onSubmitted: (_) => _handleWilayahSubmitted(),
               ),
             ),
-          ),
-        ],
-      ),
-    );
-  }
+          ],
+        );
 
-  void _showSwitchDesaBottomSheet(BuildContext context) {
-    final kec = findKecamatanByCode(activeKecamatanCode);
-    final desaList = kec?.desaList ?? const <DesaOption>[];
-
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) {
-        final scheme = Theme.of(ctx).colorScheme;
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Center(
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    margin: const EdgeInsets.only(bottom: 16),
-                    decoration: BoxDecoration(
-                      color: scheme.outlineVariant,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
-                Row(
-                  children: [
-                    Icon(Icons.swap_horiz_rounded, color: scheme.primary),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Pilih Desa untuk Cek Pajak',
-                            style: Theme.of(ctx).textTheme.titleMedium
-                                ?.copyWith(fontWeight: FontWeight.bold),
-                          ),
-                          Text(
-                            'Kecamatan: $activeKecamatanName ($activeKecamatanCode)',
-                            style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
+        if (!isCompactInput) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: fieldsRow),
+              if (isMobilePlatform) ...[
+                const SizedBox(width: 8),
+                _scanningOcr
+                    ? const Padding(
+                        padding: EdgeInsets.all(12),
+                        child: SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      )
+                    : IconButton.filledTonal(
+                        key: _scanButtonKey,
+                        onPressed: _scanAndFill,
+                        icon: const Icon(Icons.document_scanner_outlined),
+                        tooltip: 'Pindai Nomor dari Foto SPPT',
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                const Divider(),
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: MediaQuery.of(ctx).size.height * 0.45,
-                  ),
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: desaList.length,
-                    itemBuilder: (context, index) {
-                      final d = desaList[index];
-                      final isSelected = d.code == activeKelurahanCode;
-                      return ListTile(
-                        dense: true,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        leading: Icon(
-                          isSelected
-                              ? Icons.radio_button_checked_rounded
-                              : Icons.radio_button_unchecked_rounded,
-                          color: isSelected ? scheme.primary : scheme.outline,
-                          size: 20,
-                        ),
-                        title: Text(
-                          'Desa ${d.name} (${d.code})',
-                          style: TextStyle(
-                            fontWeight: isSelected
-                                ? FontWeight.bold
-                                : FontWeight.normal,
-                            color: isSelected ? scheme.primary : null,
-                          ),
-                        ),
-                        subtitle: Text(
-                          'Prefix NOP: 3205$activeKecamatanCode${d.code}',
-                          style: const TextStyle(
-                            fontSize: 11,
-                            fontFamily: 'monospace',
-                          ),
-                        ),
-                        trailing: isSelected
-                            ? Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: scheme.primaryContainer,
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  'Aktif',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold,
-                                    color: scheme.onPrimaryContainer,
-                                  ),
-                                ),
-                              )
-                            : null,
-                        onTap: () async {
-                          final messenger = ScaffoldMessenger.of(context);
-                          setActiveWilayah(
-                            kecCode: activeKecamatanCode,
-                            kelCode: d.code,
-                            desaName: d.name,
-                            kecName: activeKecamatanName,
-                          );
-                          final prefs = await SharedPreferences.getInstance();
-                          await prefs.setString('startup_kel_code', d.code);
-                          await prefs.setString('startup_desa_name', d.name);
-
-                          if (ctx.mounted) Navigator.pop(ctx);
-                          if (mounted) {
-                            setState(() {});
-                            messenger.showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  'Desa aktif diubah ke ${d.name} (3205$activeKecamatanCode${d.code})',
-                                ),
-                                duration: const Duration(seconds: 2),
-                              ),
-                            );
-                          }
-                        },
-                      );
-                    },
-                  ),
-                ),
-                const Divider(),
-                const SizedBox(height: 6),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: scheme.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.info_outline_rounded,
-                        size: 18,
-                        color: scheme.outline,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          'Ingin mengganti Kecamatan ($activeKecamatanName)? Silakan buka menu Pengaturan Wilayah.',
-                          style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
-                            fontSize: 11,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+              ],
+              if (!isTagihan) ...[
+                const SizedBox(width: 8),
+                IconButton.filledTonal(
+                  key: _importButtonKey,
+                  onPressed: widget.onImportPressed,
+                  icon: const Icon(Icons.upload_file),
+                  tooltip: 'Periksa Banyak Data dari File',
                 ),
               ],
-            ),
-          ),
+            ],
+          );
+        }
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            fieldsRow,
+            if (isMobilePlatform || !isTagihan) ...[
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  if (isMobilePlatform)
+                    Expanded(
+                      child: FilledButton.tonalIcon(
+                        key: _scanButtonKey,
+                        onPressed: _scanningOcr ? null : _scanAndFill,
+                        icon: _scanningOcr
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(
+                                Icons.document_scanner_outlined,
+                                size: 18,
+                              ),
+                        label: const Text('Pindai SPPT'),
+                      ),
+                    ),
+                  if (isMobilePlatform && !isTagihan) const SizedBox(width: 8),
+                  if (!isTagihan)
+                    Expanded(
+                      child: FilledButton.tonalIcon(
+                        key: _importButtonKey,
+                        onPressed: widget.onImportPressed,
+                        icon: const Icon(Icons.upload_file, size: 18),
+                        label: const Text('Impor Berkas'),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ],
         );
       },
     );

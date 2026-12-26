@@ -5,74 +5,114 @@ import 'dart:typed_data';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
+import 'base_table_exporter.dart';
 import 'blok_record.dart';
 import 'dhkp/blok_catatan_models.dart';
 import 'tagihan_result.dart' show formatRupiah;
 
-final RegExp _tabunganPdfRegex = RegExp(
-  r'\[TABUNGAN_PBB:.*?:\/TABUNGAN_PBB\]',
-  dotAll: true,
-);
+typedef BlokSummaryBucket = ({int count, int nominal});
 
-String _cleanPdfText(String text) {
-  if (text.isEmpty) return text;
-  final withoutTabungan = text.replaceAll(_tabunganPdfRegex, '').trim();
-  final replaced = withoutTabungan
-      .replaceAll('✓', '[Lunas]')
-      .replaceAll('✔', '[Lunas]')
-      .replaceAll('🎯', '[Target]')
-      .replaceAll('⛔', '[Blacklist]')
-      .replaceAll('🔴', '[Bermasalah]')
-      .replaceAll('⏳', '[Belum Bayar]')
-      .replaceAll('≥', '>=')
-      .replaceAll('≤', '<=')
-      .replaceAll('≠', '!=')
-      .replaceAll('±', '+/-')
-      .replaceAll('•', '-')
-      .replaceAll('◦', '-')
-      .replaceAll('▪', '-')
-      .replaceAll('▫', '-')
-      .replaceAll('►', '-')
-      .replaceAll('▸', '-')
-      .replaceAll('—', '-')
-      .replaceAll('–', '-')
-      .replaceAll('“', '"')
-      .replaceAll('”', '"')
-      .replaceAll('‘', "'")
-      .replaceAll('’', "'")
-      .replaceAll('…', '...')
-      .replaceAll('⭐', '*')
-      .replaceAll('❌', '[X]')
-      .replaceAll('☑', '[v]')
-      .replaceAll('☐', '[ ]')
-      .replaceAll('💰', '[Rp]')
-      .replaceAll('💳', '[Bayar]')
-      .replaceAll('🏠', '[Rumah]')
-      .replaceAll('📍', '[Lokasi]')
-      .replaceAll('⚠️', '[!]')
-      .replaceAll('\u00A0', ' ');
+/// Skema kolom dan pemetaan baris terpadu untuk laporan DHKP (PDF, Excel, CSV).
+class BlokReportTableSchema {
+  const BlokReportTableSchema._();
 
-  // Sanitasi karakter agar selalu aman di font WinAnsi (Type 1 Helvetica standar PDF)
-  final buffer = StringBuffer();
-  for (final rune in replaced.runes) {
-    if (rune == 10 || rune == 13 || rune == 9) {
-      buffer.writeCharCode(rune);
-    } else if ((rune >= 32 && rune <= 126) || (rune >= 160 && rune <= 255)) {
-      buffer.writeCharCode(rune);
-    } else {
-      buffer.write(' ');
-    }
+  static const List<String> headers = [
+    'No',
+    'Blok',
+    'Nama WP',
+    'NOP',
+    'Tahun',
+    'Tanggal Bayar',
+    'Jumlah PBB',
+    'Status Bayar',
+    'Target Pemda',
+    'Catatan',
+  ];
+
+  static String formatPbb(BlokRecord record) => record.jumlahPbbValue > 0
+      ? formatRupiah(record.jumlahPbbValue)
+      : (record.jumlahPbb.isEmpty ? '-' : formatRupiah(record.jumlahPbb));
+
+  static List<String> mapRecordRow(
+    int index,
+    BlokRecord record, {
+    bool sanitizeForPdf = false,
+    String targetPemdaLabel = 'Target Pemda',
+  }) {
+    String text(String value) => sanitizeForPdf
+        ? BaseTableExporter.cleanPdfText(value, stripTabunganTag: true)
+        : value;
+    return [
+      '${index + 1}',
+      record.blok,
+      text(record.namaWajibPajak),
+      record.formattedNop,
+      record.tahunBayar,
+      record.tanggalBayar,
+      formatPbb(record),
+      text(record.statusBayar),
+      record.isTargetPemda ? targetPemdaLabel : '-',
+      text(record.catatan),
+    ];
   }
-  return buffer.toString();
+
+  static List<List<String>> mapRecords(
+    List<BlokRecord> records, {
+    bool sanitizeForPdf = false,
+    String targetPemdaLabel = 'Target Pemda',
+  }) => [
+    for (var i = 0; i < records.length; i++)
+      mapRecordRow(
+        i,
+        records[i],
+        sanitizeForPdf: sanitizeForPdf,
+        targetPemdaLabel: targetPemdaLabel,
+      ),
+  ];
+
+  /// Baris ringkasan akhir standar untuk ekspor spreadsheet (CSV / Excel).
+  static List<List<String>> buildSummaryRows(List<BlokRecord> records) {
+    final m = DhkpSummaryMetrics.compute(records);
+    String pct(int nominal) =>
+        (m.totalNominal > 0 ? nominal / m.totalNominal * 100 : 0.0)
+            .toStringAsFixed(1);
+    List<String> row(
+      String label,
+      int nominal,
+      String detail, [
+      String note = '',
+    ]) => ['', '', '', '', '', label, formatRupiah(nominal), detail, note, ''];
+
+    return [
+      row(
+        'Sudah Bayar',
+        m.sudahBayarNominal,
+        '${m.sudahBayarCount} NOP (${pct(m.sudahBayarNominal)}%)',
+      ),
+      row(
+        'Kurang Bayar',
+        m.belumBayarNominal,
+        '${m.belumBayarCount} NOP (${pct(m.belumBayarNominal)}%)',
+      ),
+      row(
+        'Target Pemda (Hanya Tampil)',
+        m.targetPemdaNominal,
+        '${m.targetPemdaCount} NOP (Dipisah)',
+        'Hanya Tampil - Tidak Dihitung ke Target Desa',
+      ),
+      row(
+        'Total Keseluruhan (Bayar + Kurang Bayar)',
+        m.totalNominal,
+        '${m.totalCount} NOP (100.0%)',
+        'Kewenangan Desa',
+      ),
+    ];
+  }
 }
 
 /// Menghasilkan format judul dinamis sesuai filter yang dipilih:
 /// - Jika Semua Blok & Semua Data: "Laporan Data Blok - Semua Blok Tahun 2026"
 /// - Jika Semua Blok & Sudah Bayar: "Laporan Data Blok - Sudah Bayar Tahun 2026"
-/// - Jika Semua Blok & Belum Bayar: "Laporan Data Blok - Belum Bayar Tahun 2026"
-/// - Jika Semua Blok & Blacklist: "Laporan Data Blok - Blacklist Tahun 2026"
-/// - Jika Semua Blok & Bermasalah: "Laporan Data Blok - Bermasalah Tahun 2026"
-/// - Jika Semua Blok & Target Pemda: "Laporan Data Blok - Target Pemda Tahun 2026"
 /// - Jika Blok tertentu (misal 017) & Sudah Bayar: "Laporan Data Blok 017 - Sudah Bayar Tahun 2026"
 /// - Tahun tidak dibungkus tanda kurung, namun tetap dinamis sesuai filter.
 String buildReportJudul({
@@ -86,49 +126,21 @@ String buildReportJudul({
       blokTitle == 'Semua Blok' ||
       blokTitle == semuaBlokValue;
 
-  String filterLabel = '';
-  if (kategoriFilter != null && kategoriFilter != DhkpKategoriFilter.semua) {
-    switch (kategoriFilter) {
-      case DhkpKategoriFilter.sudahBayar:
-        filterLabel = 'Sudah Bayar';
-        break;
-      case DhkpKategoriFilter.belumBayar:
-        filterLabel = 'Belum Bayar';
-        break;
-      case DhkpKategoriFilter.blacklist:
-        filterLabel = 'Blacklist';
-        break;
-      case DhkpKategoriFilter.bermasalah:
-        filterLabel = 'Bermasalah';
-        break;
-      case DhkpKategoriFilter.nihil:
-        filterLabel = 'Nihil (Rp 0)';
-        break;
-      case DhkpKategoriFilter.targetPemda:
-        filterLabel = 'Target Pemda';
-        break;
-      case DhkpKategoriFilter.semua:
-        filterLabel = '';
-        break;
-    }
-  }
+  final filterLabel =
+      (kategoriFilter != null && kategoriFilter != DhkpKategoriFilter.semua)
+      ? kategoriFilter.label
+      : '';
 
-  String middlePart = '';
+  final String middlePart;
   if (isSemuaBlok) {
-    if (filterLabel.isNotEmpty) {
-      middlePart = ' - $filterLabel';
-    } else {
-      middlePart = ' - Semua Blok';
-    }
+    middlePart = filterLabel.isNotEmpty ? ' - $filterLabel' : ' - Semua Blok';
   } else {
     final cleanBlok = blokTitle
         .replaceFirst(RegExp(r'^Blok\s+', caseSensitive: false), '')
         .trim();
-    if (filterLabel.isNotEmpty) {
-      middlePart = ' $cleanBlok - $filterLabel';
-    } else {
-      middlePart = ' $cleanBlok';
-    }
+    middlePart = filterLabel.isNotEmpty
+        ? ' $cleanBlok - $filterLabel'
+        : ' $cleanBlok';
   }
 
   final tahunPart = (tahun == null || tahun.trim().isEmpty)
@@ -138,55 +150,197 @@ String buildReportJudul({
   return 'Laporan Data Blok$middlePart $tahunPart';
 }
 
-class _PdfIsolateParam {
-  final SendPort sendPort;
-  final List<List<String>> rows;
-  final String judul;
-  final int totalPbb;
-  final int pacingDelayMs;
-  final String? kategoriFilter;
-  final int sudahBayarCount;
-  final int sudahBayarNominal;
-  final int belumBayarCount;
-  final int belumBayarNominal;
-  final int targetPemdaCount;
-  final int targetPemdaNominal;
-  final int blacklistCount;
-  final int blacklistNominal;
-  final int bermasalahCount;
-  final int bermasalahNominal;
-  final int totalCount;
-  final int totalNominal;
+/// Value object terenkapsulasi untuk ringkasan kartu statistik PDF laporan blok.
+/// Aman dikirim lintas isolate karena hanya menyimpan primitif, record, & enum.
+class BlokReportSummary {
+  final DhkpKategoriFilter? kategoriFilter;
+  final BlokSummaryBucket sudahBayar;
+  final BlokSummaryBucket belumBayar;
+  final BlokSummaryBucket targetPemda;
+  final BlokSummaryBucket blacklist;
+  final BlokSummaryBucket bermasalah;
+  final BlokSummaryBucket total;
 
-  const _PdfIsolateParam({
-    required this.sendPort,
-    required this.rows,
-    required this.judul,
-    required this.totalPbb,
-    required this.pacingDelayMs,
+  const BlokReportSummary({
     this.kategoriFilter,
-    required this.sudahBayarCount,
-    required this.sudahBayarNominal,
-    required this.belumBayarCount,
-    required this.belumBayarNominal,
-    required this.targetPemdaCount,
-    required this.targetPemdaNominal,
-    required this.blacklistCount,
-    required this.blacklistNominal,
-    this.bermasalahCount = 0,
-    this.bermasalahNominal = 0,
-    required this.totalCount,
-    required this.totalNominal,
+    required this.sudahBayar,
+    required this.belumBayar,
+    required this.targetPemda,
+    required this.blacklist,
+    required this.bermasalah,
+    required this.total,
   });
-}
 
-pw.Widget _buildCard({
-  required String title,
-  required int nominal,
-  required String subtitle,
-  required PdfColor titleColor,
-}) {
-  return pw.Column(
+  factory BlokReportSummary.fromRecords(
+    List<BlokRecord> records, {
+    DhkpKategoriFilter? kategoriFilter,
+    int totalPbb = 0,
+  }) {
+    final effectiveTotalPbb = totalPbb != 0
+        ? totalPbb
+        : records.fold<int>(0, (sum, r) => sum + r.jumlahPbbValue);
+    final metrics = DhkpSummaryMetrics.compute(records);
+
+    var blCount = 0;
+    var blNom = 0;
+    var bmCount = 0;
+    var bmNom = 0;
+    for (final r in records) {
+      if (r.isBlacklist) {
+        blCount++;
+        blNom += r.jumlahPbbValue;
+      } else if (r.isBermasalah) {
+        bmCount++;
+        bmNom += r.jumlahPbbValue;
+      }
+    }
+
+    BlokSummaryBucket resolve(int count, int nominal, DhkpKategoriFilter target) => (
+      count: count > 0
+          ? count
+          : (kategoriFilter == target ? records.length : 0),
+      nominal: nominal > 0
+          ? nominal
+          : (kategoriFilter == target ? effectiveTotalPbb : 0),
+    );
+
+    return BlokReportSummary(
+      kategoriFilter: kategoriFilter,
+      sudahBayar: resolve(
+        metrics.sudahBayarCount,
+        metrics.sudahBayarNominal,
+        DhkpKategoriFilter.sudahBayar,
+      ),
+      belumBayar: resolve(
+        metrics.belumBayarCount,
+        metrics.belumBayarNominal,
+        DhkpKategoriFilter.belumBayar,
+      ),
+      targetPemda: resolve(
+        metrics.targetPemdaCount,
+        metrics.targetPemdaNominal,
+        DhkpKategoriFilter.targetPemda,
+      ),
+      blacklist: resolve(blCount, blNom, DhkpKategoriFilter.blacklist),
+      bermasalah: resolve(bmCount, bmNom, DhkpKategoriFilter.bermasalah),
+      total: (
+        count: metrics.totalCount > 0 ? metrics.totalCount : records.length,
+        nominal: metrics.totalNominal > 0
+            ? metrics.totalNominal
+            : effectiveTotalPbb,
+      ),
+    );
+  }
+
+  bool get isFiltered =>
+      kategoriFilter != null && kategoriFilter != DhkpKategoriFilter.semua;
+
+  String _pct(int nominal) =>
+      (total.nominal > 0 ? nominal / total.nominal * 100 : 0)
+          .toStringAsFixed(1);
+
+  pw.Widget buildWidget() {
+    final cards = isFiltered
+        ? [_buildFilteredCard(kategoriFilter!)]
+        : [
+            _buildCard(
+              'Sudah Bayar',
+              sudahBayar.nominal,
+              '${sudahBayar.count} NOP (${_pct(sudahBayar.nominal)}%)',
+              PdfColors.green800,
+            ),
+            _buildCard(
+              'Kurang Bayar',
+              belumBayar.nominal,
+              '${belumBayar.count} NOP (${_pct(belumBayar.nominal)}%)',
+              PdfColors.orange800,
+            ),
+            _buildCard(
+              'Target Pemda (Hanya Tampil)',
+              targetPemda.nominal,
+              '${targetPemda.count} NOP (Dipisah)',
+              PdfColors.red800,
+            ),
+            _buildCard(
+              'Total Keseluruhan (Bayar + Kurang)',
+              total.nominal,
+              '${total.count} NOP (Kewenangan Desa)',
+              PdfColors.blue800,
+            ),
+          ];
+
+    return pw.Container(
+      padding: const pw.EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: pw.BoxDecoration(
+        border: pw.Border.all(color: PdfColors.grey400, width: 0.5),
+        borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
+        color: PdfColors.grey100,
+      ),
+      child: pw.Row(
+        mainAxisAlignment: isFiltered
+            ? pw.MainAxisAlignment.end
+            : pw.MainAxisAlignment.spaceBetween,
+        children: cards,
+      ),
+    );
+  }
+
+  BlokSummaryBucket _fallbackToBelumBayar(BlokSummaryBucket primary) => (
+    count: primary.count > 0 ? primary.count : belumBayar.count,
+    nominal: primary.nominal > 0 ? primary.nominal : belumBayar.nominal,
+  );
+
+  pw.Widget _buildFilteredCard(DhkpKategoriFilter filter) => switch (filter) {
+    DhkpKategoriFilter.sudahBayar => _buildCard(
+      'Sudah Bayar',
+      sudahBayar.nominal,
+      '${sudahBayar.count} NOP',
+      PdfColors.green800,
+    ),
+    DhkpKategoriFilter.belumBayar => _buildCard(
+      'Kurang Bayar',
+      belumBayar.nominal,
+      '${belumBayar.count} NOP',
+      PdfColors.orange800,
+    ),
+    DhkpKategoriFilter.blacklist => () {
+      final bucket = _fallbackToBelumBayar(blacklist);
+      return _buildCard(
+        'Kurang Bayar (Blacklist)',
+        bucket.nominal,
+        '${bucket.count} NOP',
+        PdfColors.orange800,
+      );
+    }(),
+    DhkpKategoriFilter.bermasalah => () {
+      final bucket = _fallbackToBelumBayar(bermasalah);
+      return _buildCard(
+        'Kurang Bayar (Bermasalah)',
+        bucket.nominal,
+        '${bucket.count} NOP',
+        PdfColors.red800,
+      );
+    }(),
+    DhkpKategoriFilter.targetPemda => _buildCard(
+      'Target Pemda (Hanya Tampil)',
+      targetPemda.nominal,
+      '${targetPemda.count} NOP (Dipisah)',
+      PdfColors.red800,
+    ),
+    DhkpKategoriFilter.nihil || DhkpKategoriFilter.semua => _buildCard(
+      'Total Terfilter',
+      total.nominal,
+      '${total.count} NOP',
+      PdfColors.blue800,
+    ),
+  };
+
+  static pw.Widget _buildCard(
+    String title,
+    int nominal,
+    String subtitle,
+    PdfColor titleColor,
+  ) => pw.Column(
     crossAxisAlignment: pw.CrossAxisAlignment.start,
     children: [
       pw.Text(
@@ -210,175 +364,62 @@ pw.Widget _buildCard({
   );
 }
 
-pw.Widget _buildSummarySection(_PdfIsolateParam param) {
-  final filter = param.kategoriFilter;
-  final isFiltered = filter != null && filter.isNotEmpty && filter != 'semua';
+class _PdfIsolateParam {
+  final SendPort sendPort;
+  final List<List<String>> rows;
+  final String judul;
+  final BlokReportSummary summary;
 
-  if (!isFiltered) {
-    return pw.Container(
-      padding: const pw.EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: pw.BoxDecoration(
-        border: pw.Border.all(color: PdfColors.grey400, width: 0.5),
-        borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
-        color: PdfColors.grey100,
-      ),
-      child: pw.Row(
-        mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-        children: [
-          _buildCard(
-            title: 'Sudah Bayar',
-            nominal: param.sudahBayarNominal,
-            subtitle:
-                '${param.sudahBayarCount} NOP (${(param.totalNominal > 0 ? param.sudahBayarNominal / param.totalNominal * 100 : 0).toStringAsFixed(1)}%)',
-            titleColor: PdfColors.green800,
-          ),
-          _buildCard(
-            title: 'Kurang Bayar',
-            nominal: param.belumBayarNominal,
-            subtitle:
-                '${param.belumBayarCount} NOP (${(param.totalNominal > 0 ? param.belumBayarNominal / param.totalNominal * 100 : 0).toStringAsFixed(1)}%)',
-            titleColor: PdfColors.orange800,
-          ),
-          _buildCard(
-            title: 'Target Pemda (Hanya Tampil)',
-            nominal: param.targetPemdaNominal,
-            subtitle: '${param.targetPemdaCount} NOP (Dipisah)',
-            titleColor: PdfColors.red800,
-          ),
-          _buildCard(
-            title: 'Total Keseluruhan (Bayar + Kurang)',
-            nominal: param.totalNominal,
-            subtitle: '${param.totalCount} NOP (Kewenangan Desa)',
-            titleColor: PdfColors.blue800,
-          ),
-        ],
-      ),
-    );
-  }
-
-  // Tampilkan HANYA 1 kartu saja, dan posisikan di PALING KANAN (di tempat Total Keseluruhan)
-  pw.Widget card;
-  if (filter == 'sudahBayar') {
-    card = _buildCard(
-      title: 'Sudah Bayar',
-      nominal: param.sudahBayarNominal,
-      subtitle: '${param.sudahBayarCount} NOP',
-      titleColor: PdfColors.green800,
-    );
-  } else if (filter == 'belumBayar') {
-    card = _buildCard(
-      title: 'Kurang Bayar',
-      nominal: param.belumBayarNominal,
-      subtitle: '${param.belumBayarCount} NOP',
-      titleColor: PdfColors.orange800,
-    );
-  } else if (filter == 'blacklist') {
-    // Sesuai permintaan: blacklist masuknya ke kurang bayar
-    final nominal = param.blacklistNominal > 0
-        ? param.blacklistNominal
-        : param.belumBayarNominal;
-    final count = param.blacklistCount > 0
-        ? param.blacklistCount
-        : param.belumBayarCount;
-    card = _buildCard(
-      title: 'Kurang Bayar (Blacklist)',
-      nominal: nominal,
-      subtitle: '$count NOP',
-      titleColor: PdfColors.orange800,
-    );
-  } else if (filter == 'bermasalah') {
-    final nominal = param.bermasalahNominal > 0
-        ? param.bermasalahNominal
-        : param.belumBayarNominal;
-    final count = param.bermasalahCount > 0
-        ? param.bermasalahCount
-        : param.belumBayarCount;
-    card = _buildCard(
-      title: 'Kurang Bayar (Bermasalah)',
-      nominal: nominal,
-      subtitle: '$count NOP',
-      titleColor: PdfColors.red800,
-    );
-  } else if (filter == 'targetPemda') {
-    card = _buildCard(
-      title: 'Target Pemda (Hanya Tampil)',
-      nominal: param.targetPemdaNominal,
-      subtitle: '${param.targetPemdaCount} NOP (Dipisah)',
-      titleColor: PdfColors.red800,
-    );
-  } else {
-    card = _buildCard(
-      title: 'Total Terfilter',
-      nominal: param.totalNominal,
-      subtitle: '${param.totalCount} NOP',
-      titleColor: PdfColors.blue800,
-    );
-  }
-
-  return pw.Container(
-    padding: const pw.EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-    decoration: pw.BoxDecoration(
-      border: pw.Border.all(color: PdfColors.grey400, width: 0.5),
-      borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
-      color: PdfColors.grey100,
-    ),
-    child: pw.Row(
-      mainAxisAlignment: pw.MainAxisAlignment.end,
-      children: [card],
-    ),
-  );
+  const _PdfIsolateParam({
+    required this.sendPort,
+    required this.rows,
+    required this.judul,
+    required this.summary,
+  });
 }
+
+int _estimateTotalPages(int rowCount) =>
+    rowCount <= 24 ? 1 : 1 + ((rowCount - 24) / 26).ceil();
+
+const _pdfColumnWidths = <int, pw.TableColumnWidth>{
+  0: pw.FixedColumnWidth(26), // No
+  1: pw.FixedColumnWidth(28), // Blok (017)
+  2: pw.FlexColumnWidth(2.0), // Nama WP
+  3: pw.FixedColumnWidth(94), // NOP (32.05.200.004.017-0006.0)
+  4: pw.FixedColumnWidth(28), // Tahun (2026)
+  5: pw.FixedColumnWidth(54), // Tanggal Bayar
+  6: pw.FixedColumnWidth(58), // Jumlah PBB (Rp 51.425)
+  7: pw.FixedColumnWidth(52), // Status Bayar
+  8: pw.FixedColumnWidth(36), // Target Pemda (Ya / -)
+  9: pw.FlexColumnWidth(3.0), // Catatan
+};
+
+const _pdfColumnAlignments = <int, pw.AlignmentGeometry>{
+  0: pw.Alignment.center,
+  1: pw.Alignment.center,
+  2: pw.Alignment.centerLeft,
+  3: pw.Alignment.center,
+  4: pw.Alignment.center,
+  5: pw.Alignment.center,
+  6: pw.Alignment.centerRight,
+  7: pw.Alignment.center,
+  8: pw.Alignment.center,
+  9: pw.Alignment.centerLeft,
+};
 
 void _pdfWorkerEntry(_PdfIsolateParam param) async {
   try {
-    final doc = pw.Document();
-    const headers = [
-      'No',
-      'Blok',
-      'Nama WP',
-      'NOP',
-      'Tahun',
-      'Tanggal Bayar',
-      'Jumlah PBB',
-      'Status Bayar',
-      'Target Pemda',
-      'Catatan',
-    ];
-
     if (param.rows.isEmpty) {
-      doc.addPage(
-        pw.Page(
-          pageFormat: PdfPageFormat.a4.landscape,
-          margin: const pw.EdgeInsets.all(20),
-          build: (ctx) => pw.Column(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
-              pw.Text(
-                param.judul,
-                style: pw.TextStyle(
-                  fontWeight: pw.FontWeight.bold,
-                  fontSize: 12,
-                ),
-              ),
-              pw.SizedBox(height: 12),
-              pw.Text(
-                'Tidak ada data yang tersedia.',
-                style: const pw.TextStyle(fontSize: 10),
-              ),
-            ],
-          ),
-        ),
+      final bytes = await BaseTableExporter.buildEmptyPdfBytes(
+        title: param.judul,
+        emptyMessage: 'Tidak ada data yang tersedia.',
       );
-      final bytes = await doc.save();
       param.sendPort.send({'type': 'done', 'bytes': bytes});
       return;
     }
 
-    final totalHalaman = param.rows.isEmpty
-        ? 1
-        : (param.rows.length <= 24
-              ? 1
-              : 1 + ((param.rows.length - 24) / 26).ceil());
+    final doc = pw.Document();
+    final totalHalaman = _estimateTotalPages(param.rows.length);
 
     param.sendPort.send({
       'type': 'progress',
@@ -415,22 +456,9 @@ void _pdfWorkerEntry(_PdfIsolateParam param) async {
         ),
         build: (context) => [
           pw.TableHelper.fromTextArray(
-            headers: headers,
+            headers: BlokReportTableSchema.headers,
             data: param.rows,
-            columnWidths: const {
-              0: pw.FixedColumnWidth(26), // No
-              1: pw.FixedColumnWidth(28), // Blok (017)
-              2: pw.FlexColumnWidth(2.0), // Nama WP
-              3: pw.FixedColumnWidth(94), // NOP (32.05.200.004.017-0006.0)
-              4: pw.FixedColumnWidth(28), // Tahun (2026)
-              5: pw.FixedColumnWidth(54), // Tanggal Bayar
-              6: pw.FixedColumnWidth(58), // Jumlah PBB (Rp 51.425)
-              7: pw.FixedColumnWidth(
-                52,
-              ), // Status Bayar (Sudah / Belum / Blacklist)
-              8: pw.FixedColumnWidth(36), // Target Pemda (Ya / -)
-              9: pw.FlexColumnWidth(3.0), // Catatan
-            },
+            columnWidths: _pdfColumnWidths,
             cellStyle: const pw.TextStyle(fontSize: 6.8),
             headerStyle: pw.TextStyle(
               fontSize: 7,
@@ -438,37 +466,15 @@ void _pdfWorkerEntry(_PdfIsolateParam param) async {
             ),
             headerDecoration: const pw.BoxDecoration(color: PdfColors.grey200),
             cellAlignment: pw.Alignment.centerLeft,
-            cellAlignments: const {
-              0: pw.Alignment.center,
-              1: pw.Alignment.center,
-              2: pw.Alignment.centerLeft,
-              3: pw.Alignment.center,
-              4: pw.Alignment.center,
-              5: pw.Alignment.center,
-              6: pw.Alignment.centerRight,
-              7: pw.Alignment.center,
-              8: pw.Alignment.center,
-              9: pw.Alignment.centerLeft,
-            },
-            headerAlignments: const {
-              0: pw.Alignment.center,
-              1: pw.Alignment.center,
-              2: pw.Alignment.centerLeft,
-              3: pw.Alignment.center,
-              4: pw.Alignment.center,
-              5: pw.Alignment.center,
-              6: pw.Alignment.centerRight,
-              7: pw.Alignment.center,
-              8: pw.Alignment.center,
-              9: pw.Alignment.centerLeft,
-            },
+            cellAlignments: _pdfColumnAlignments,
+            headerAlignments: _pdfColumnAlignments,
             cellPadding: const pw.EdgeInsets.symmetric(
               horizontal: 2.5,
               vertical: 2,
             ),
           ),
           pw.SizedBox(height: 10),
-          _buildSummarySection(param),
+          param.summary.buildWidget(),
         ],
       ),
     );
@@ -484,28 +490,6 @@ void _pdfWorkerEntry(_PdfIsolateParam param) async {
   } catch (e) {
     param.sendPort.send({'type': 'error', 'error': e.toString()});
   }
-}
-
-List<List<String>> _sanitizeRecordsToRows(List<BlokRecord> records) {
-  return [
-    for (var i = 0; i < records.length; i++)
-      [
-        '${i + 1}',
-        records[i].blok,
-        _cleanPdfText(records[i].namaWajibPajak),
-        records[i].formattedNop,
-        records[i].tahunBayar,
-        records[i].tanggalBayar,
-        records[i].jumlahPbbValue > 0
-            ? formatRupiah(records[i].jumlahPbbValue)
-            : (records[i].jumlahPbb.isEmpty
-                  ? '-'
-                  : formatRupiah(records[i].jumlahPbb)),
-        _cleanPdfText(records[i].statusBayar),
-        records[i].isTargetPemda ? 'Ya' : '-',
-        _cleanPdfText(records[i].catatan),
-      ],
-  ];
 }
 
 /// Pengecualian ketika pengguna membatalkan proses pembuatan dokumen cetak DHKP.
@@ -553,8 +537,7 @@ class BlokPrintCancelToken {
 /// Membuat PDF laporan data blok. [records] harus sudah diurutkan sebelum
 /// dipanggil (laporan selalu urut blok lalu nomor wilayah menaik).
 ///
-/// Menggunakan seluruh core CPU yang tersedia di perangkat secara paralel
-/// serta memproses di background isolate agar antarmuka (UI) bebas dari lag.
+/// Menggunakan background isolate agar antarmuka (UI) bebas dari lag.
 class BlokReportPdf {
   static Future<Uint8List> build(
     List<BlokRecord> records, {
@@ -579,47 +562,23 @@ class BlokReportPdf {
           tahun: tahun,
         );
 
-    final effectiveTotalPbb = totalPbb != 0
-        ? totalPbb
-        : records.fold<int>(0, (sum, r) => sum + r.jumlahPbbValue);
-
     if (records.isEmpty) {
-      final doc = pw.Document();
-      doc.addPage(
-        pw.Page(
-          pageFormat: PdfPageFormat.a4.landscape,
-          margin: const pw.EdgeInsets.all(20),
-          build: (ctx) => pw.Column(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
-              pw.Text(
-                judul,
-                style: pw.TextStyle(
-                  fontWeight: pw.FontWeight.bold,
-                  fontSize: 12,
-                ),
-              ),
-              pw.SizedBox(height: 12),
-              pw.Text(
-                'Tidak ada data yang tersedia.',
-                style: const pw.TextStyle(fontSize: 10),
-              ),
-            ],
-          ),
-        ),
+      final bytes = await BaseTableExporter.buildEmptyPdfBytes(
+        title: judul,
+        emptyMessage: 'Tidak ada data yang tersedia.',
       );
       if (cancelToken?.isCancelled == true) {
         throw const BlokPrintCancelledException();
       }
-      return doc.save();
+      return bytes;
     }
 
-    // 1. Pra-pemrosesan data secara cepat & aman di memori lokal (bebas dari penangkapan closure UI)
-    final allRows = _sanitizeRecordsToRows(records);
-
-    final totalHalaman = records.isEmpty
-        ? 1
-        : (records.length <= 24 ? 1 : 1 + ((records.length - 24) / 26).ceil());
+    final allRows = BlokReportTableSchema.mapRecords(
+      records,
+      sanitizeForPdf: true,
+      targetPemdaLabel: 'Ya',
+    );
+    final totalHalaman = _estimateTotalPages(records.length);
 
     Timer? progressTimer;
     var currentHalaman = 1;
@@ -649,8 +608,6 @@ class BlokReportPdf {
 
     final receivePort = ReceivePort();
     final completer = Completer<Uint8List>();
-    // Hindari unhandled async error jika cancel() dipanggil sebelum `await completer.future`
-    // tercapai (misalnya saat `Isolate.spawn` masih dalam antrean).
     completer.future.ignore();
     Isolate? spawnedIsolate;
 
@@ -702,80 +659,15 @@ class BlokReportPdf {
       }
     });
 
-    final m = DhkpSummaryMetrics.compute(records);
-    int blCount = 0;
-    int blNom = 0;
-    int bmCount = 0;
-    int bmNom = 0;
-    for (final r in records) {
-      if (r.isBlacklist) {
-        blCount++;
-        blNom += r.jumlahPbbValue;
-      } else if (r.isBermasalah) {
-        bmCount++;
-        bmNom += r.jumlahPbbValue;
-      }
-    }
-
     final param = _PdfIsolateParam(
       sendPort: receivePort.sendPort,
       rows: allRows,
       judul: judul,
-      totalPbb: effectiveTotalPbb,
-      pacingDelayMs: pacingDelayMs,
-      kategoriFilter: kategoriFilter?.name,
-      sudahBayarCount: m.sudahBayarCount > 0
-          ? m.sudahBayarCount
-          : (kategoriFilter == DhkpKategoriFilter.sudahBayar
-                ? records.length
-                : 0),
-      sudahBayarNominal: m.sudahBayarNominal > 0
-          ? m.sudahBayarNominal
-          : (kategoriFilter == DhkpKategoriFilter.sudahBayar
-                ? effectiveTotalPbb
-                : 0),
-      belumBayarCount: m.belumBayarCount > 0
-          ? m.belumBayarCount
-          : (kategoriFilter == DhkpKategoriFilter.belumBayar
-                ? records.length
-                : 0),
-      belumBayarNominal: m.belumBayarNominal > 0
-          ? m.belumBayarNominal
-          : (kategoriFilter == DhkpKategoriFilter.belumBayar
-                ? effectiveTotalPbb
-                : 0),
-      targetPemdaCount: m.targetPemdaCount > 0
-          ? m.targetPemdaCount
-          : (kategoriFilter == DhkpKategoriFilter.targetPemda
-                ? records.length
-                : 0),
-      targetPemdaNominal: m.targetPemdaNominal > 0
-          ? m.targetPemdaNominal
-          : (kategoriFilter == DhkpKategoriFilter.targetPemda
-                ? effectiveTotalPbb
-                : 0),
-      blacklistCount: blCount > 0
-          ? blCount
-          : (kategoriFilter == DhkpKategoriFilter.blacklist
-                ? records.length
-                : 0),
-      blacklistNominal: blNom > 0
-          ? blNom
-          : (kategoriFilter == DhkpKategoriFilter.blacklist
-                ? effectiveTotalPbb
-                : 0),
-      bermasalahCount: bmCount > 0
-          ? bmCount
-          : (kategoriFilter == DhkpKategoriFilter.bermasalah
-                ? records.length
-                : 0),
-      bermasalahNominal: bmNom > 0
-          ? bmNom
-          : (kategoriFilter == DhkpKategoriFilter.bermasalah
-                ? effectiveTotalPbb
-                : 0),
-      totalCount: m.totalCount > 0 ? m.totalCount : records.length,
-      totalNominal: m.totalNominal > 0 ? m.totalNominal : effectiveTotalPbb,
+      summary: BlokReportSummary.fromRecords(
+        records,
+        kategoriFilter: kategoriFilter,
+        totalPbb: totalPbb,
+      ),
     );
 
     try {

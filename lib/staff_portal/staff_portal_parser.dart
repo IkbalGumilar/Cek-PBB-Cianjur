@@ -9,6 +9,67 @@ import 'staff_portal_models.dart';
 class StaffPortalParser {
   StaffPortalParser._();
 
+  static const String _sessionExpiredMessage =
+      'Sesi login ke Portal Petugas telah kedaluwarsa. Silakan masuk kembali melalui Menu Petugas.';
+
+  static String? _sessionExpiredError(
+    String body, {
+    int? statusCode,
+    String? location,
+  }) {
+    return isSessionExpired(body, statusCode: statusCode, location: location)
+        ? _sessionExpiredMessage
+        : null;
+  }
+
+  /// Membongkar payload JSON berbentuk `{"msg": [ {...}, ... ]}` yang umum
+  /// dipakai endpoint referensi V-Tax (daftar bank, kecamatan, kelurahan).
+  static List<Map<dynamic, dynamic>> _decodeMsgList(String body) {
+    try {
+      final decoded = jsonDecode(body);
+      final list = decoded is Map ? decoded['msg'] : null;
+      if (list is! List) return const [];
+      return list.whereType<Map>().toList();
+    } on FormatException {
+      return const [];
+    }
+  }
+
+  /// Membongkar respons JSON DataTables (`{"data": [ [...], ... ]}`) sekaligus
+  /// menjalankan pemeriksaan sesi kedaluwarsa secara konsisten.
+  static ({List<List<dynamic>>? rows, String? errorMessage})
+  _decodeDataTablesRows(
+    String body, {
+    int? statusCode,
+    String? location,
+    required String invalidFormatMessage,
+    required String parseErrorMessage,
+  }) {
+    final expired = _sessionExpiredError(
+      body,
+      statusCode: statusCode,
+      location: location,
+    );
+    if (expired != null) {
+      return (rows: null, errorMessage: expired);
+    }
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is! Map || decoded['data'] is! List) {
+        return (rows: null, errorMessage: invalidFormatMessage);
+      }
+      return (
+        rows: (decoded['data'] as List).whereType<List>().toList(),
+        errorMessage: null,
+      );
+    } on FormatException {
+      return (rows: null, errorMessage: parseErrorMessage);
+    }
+  }
+
+  static String _cellText(List<dynamic> row, int index) =>
+      index < row.length ? stripHtml('${row[index]}') : '';
+
   static String? extractErrorMessage(String html) {
     final document = html_parser.parse(html);
     final text = document.querySelector('.err-msg')?.text.trim();
@@ -44,20 +105,11 @@ class StaffPortalParser {
   }
 
   static List<BankOption> parseBankJson(String body) {
-    try {
-      final decoded = jsonDecode(body);
-      final list = decoded is Map ? decoded['msg'] : null;
-      if (list is! List) return const [];
-      return list
-          .whereType<Map>()
-          .map(
-            (m) =>
-                BankOption(id: '${m['CDC_B_ID']}', name: '${m['CDC_B_NAME']}'),
-          )
-          .toList();
-    } on FormatException {
-      return const [];
-    }
+    return _decodeMsgList(body)
+        .map(
+          (m) => BankOption(id: '${m['CDC_B_ID']}', name: '${m['CDC_B_NAME']}'),
+        )
+        .toList();
   }
 
   static final RegExp _reJumlahOp = RegExp(
@@ -142,11 +194,13 @@ class StaffPortalParser {
     int? statusCode,
     String? location,
   }) {
-    if (isSessionExpired(html, statusCode: statusCode, location: location)) {
-      return const MonitoringTableResult(
-        errorMessage:
-            'Sesi login ke Portal Petugas telah kedaluwarsa. Silakan masuk kembali melalui Menu Petugas.',
-      );
+    final expired = _sessionExpiredError(
+      html,
+      statusCode: statusCode,
+      location: location,
+    );
+    if (expired != null) {
+      return MonitoringTableResult(errorMessage: expired);
     }
     final document = html_parser.parse(html);
     final summary = parseSummaryTotals(html, parsedDocument: document);
@@ -308,11 +362,13 @@ class StaffPortalParser {
     int? statusCode,
     String? location,
   }) {
-    if (isSessionExpired(html, statusCode: statusCode, location: location)) {
-      return const MonitoringExcelQueueResult(
-        errorMessage:
-            'Sesi login ke Portal Petugas telah kedaluwarsa. Silakan masuk kembali melalui Menu Petugas.',
-      );
+    final expired = _sessionExpiredError(
+      html,
+      statusCode: statusCode,
+      location: location,
+    );
+    if (expired != null) {
+      return MonitoringExcelQueueResult(errorMessage: expired);
     }
     if (html.isEmpty) {
       return const MonitoringExcelQueueResult(
@@ -425,6 +481,21 @@ class StaffPortalParser {
     );
   }
 
+  static void _appendKelurahanOptions(
+    Iterable<dom.Element> elements,
+    List<KolektifKelurahan> target, {
+    bool skipNullOrEmptyText = false,
+  }) {
+    for (final option in elements) {
+      final code = option.attributes['value']?.trim() ?? '';
+      final text = option.text.trim();
+      if (code.isEmpty) continue;
+      if (skipNullOrEmptyText && (code == 'null' || text.isEmpty)) continue;
+      if (target.any((o) => o.code == code)) continue;
+      target.add(KolektifKelurahan(code: code, name: text));
+    }
+  }
+
   static List<KolektifKelurahan> parseKolektifKelurahanOptions(String html) {
     final document = html_parser.parse(html);
     final options = <KolektifKelurahan>[];
@@ -432,12 +503,10 @@ class StaffPortalParser {
       'select#data-kelurahan-group-2',
       'select#data-kelurahan',
     ]) {
-      for (final option in document.querySelectorAll('$selector option')) {
-        final code = option.attributes['value']?.trim() ?? '';
-        if (code.isEmpty) continue;
-        if (options.any((o) => o.code == code)) continue;
-        options.add(KolektifKelurahan(code: code, name: option.text.trim()));
-      }
+      _appendKelurahanOptions(
+        document.querySelectorAll('$selector option'),
+        options,
+      );
       if (options.isNotEmpty) break;
     }
     return options;
@@ -447,54 +516,38 @@ class StaffPortalParser {
   static List<KolektifKelurahan> parseMonitoringKelurahanOptions(String html) {
     final document = html_parser.parse(html);
     final options = <KolektifKelurahan>[];
-    for (final select in document.querySelectorAll('select[id*="kelurahan"]')) {
-      for (final option in select.querySelectorAll('option')) {
-        final code = option.attributes['value']?.trim() ?? '';
-        final text = option.text.trim();
-        if (code.isEmpty || code == 'null' || text.isEmpty) continue;
-        if (options.any((o) => o.code == code)) continue;
-        options.add(KolektifKelurahan(code: code, name: text));
-      }
-    }
+    _appendKelurahanOptions(
+      document.querySelectorAll('select[id*="kelurahan"] option'),
+      options,
+      skipNullOrEmptyText: true,
+    );
     return options;
   }
 
   static String parseKecamatanNameFromJson(String body, String code) {
-    try {
-      final decoded = jsonDecode(body);
-      if (decoded is! Map || decoded['msg'] is! List) return '';
-      for (final item in decoded['msg'] as List) {
-        if (item is Map && '${item['id']}'.trim() == code) {
-          return rapikanNamaWilayah('${item['name']}');
-        }
+    for (final item in _decodeMsgList(body)) {
+      if ('${item['id']}'.trim() == code) {
+        return rapikanNamaWilayah('${item['name']}');
       }
-    } on FormatException {
-      return '';
     }
     return '';
   }
 
   /// Parsing daftar desa/kelurahan dari respons JSON `showKelurahan()`.
   static List<KolektifKelurahan> parseKelurahanListFromJson(String body) {
-    try {
-      final decoded = jsonDecode(body);
-      if (decoded is! Map || decoded['msg'] is! List) return const [];
-      final list = <KolektifKelurahan>[];
-      for (final item in decoded['msg'] as List) {
-        if (item is Map && item['id'] != null && item['name'] != null) {
-          final id = '${item['id']}'.trim();
-          final name = rapikanNamaWilayah('${item['name']}');
-          if (id.isNotEmpty &&
-              name.isNotEmpty &&
-              !list.any((k) => k.code == id)) {
-            list.add(KolektifKelurahan(code: id, name: name));
-          }
+    final list = <KolektifKelurahan>[];
+    for (final item in _decodeMsgList(body)) {
+      if (item['id'] != null && item['name'] != null) {
+        final id = '${item['id']}'.trim();
+        final name = rapikanNamaWilayah('${item['name']}');
+        if (id.isNotEmpty &&
+            name.isNotEmpty &&
+            !list.any((k) => k.code == id)) {
+          list.add(KolektifKelurahan(code: id, name: name));
         }
       }
-      return list;
-    } on FormatException {
-      return const [];
     }
+    return list;
   }
 
   static KolektifMemberListResult parseKolektifMemberJson(
@@ -502,54 +555,46 @@ class StaffPortalParser {
     int? statusCode,
     String? location,
   }) {
-    if (isSessionExpired(body, statusCode: statusCode, location: location)) {
+    final decoded = _decodeDataTablesRows(
+      body,
+      statusCode: statusCode,
+      location: location,
+      invalidFormatMessage: 'Format respons daftar anggota tidak dikenali.',
+      parseErrorMessage:
+          'Gagal membaca daftar anggota — format respons tidak sesuai dugaan.',
+    );
+    if (decoded.errorMessage != null) {
+      return KolektifMemberListResult(errorMessage: decoded.errorMessage);
+    }
+
+    final members = decoded.rows!.map((row) {
+      final checkbox = row.isNotEmpty
+          ? html_parser
+                .parseFragment('${row[0]}')
+                .querySelector('input[value]')
+          : null;
+      return KolektifMember(
+        nop: checkbox?.attributes['value']?.trim().isNotEmpty == true
+            ? checkbox!.attributes['value']!.trim()
+            : _cellText(row, 1),
+        tahunPajak: checkbox?.attributes['year']?.trim().isNotEmpty == true
+            ? checkbox!.attributes['year']!.trim()
+            : _cellText(row, 2),
+        jatuhTempo: _cellText(row, 3),
+        namaWp: _cellText(row, 4),
+        kecamatan: _cellText(row, 5),
+        kelurahan: _cellText(row, 6),
+        pokok: _cellText(row, 7),
+        denda: _cellText(row, 8),
+        total: _cellText(row, 9),
+      );
+    }).toList();
+    if (members.isEmpty) {
       return const KolektifMemberListResult(
-        errorMessage:
-            'Sesi login ke Portal Petugas telah kedaluwarsa. Silakan masuk kembali melalui Menu Petugas.',
+        errorMessage: 'Grup ini belum punya anggota.',
       );
     }
-    try {
-      final decoded = jsonDecode(body);
-      if (decoded is! Map || decoded['data'] is! List) {
-        return const KolektifMemberListResult(
-          errorMessage: 'Format respons daftar anggota tidak dikenali.',
-        );
-      }
-      final members = (decoded['data'] as List).whereType<List>().map((row) {
-        String cell(int i) => i < row.length ? stripHtml('${row[i]}') : '';
-        final checkbox = row.isNotEmpty
-            ? html_parser
-                  .parseFragment('${row[0]}')
-                  .querySelector('input[value]')
-            : null;
-        return KolektifMember(
-          nop: checkbox?.attributes['value']?.trim().isNotEmpty == true
-              ? checkbox!.attributes['value']!.trim()
-              : cell(1),
-          tahunPajak: checkbox?.attributes['year']?.trim().isNotEmpty == true
-              ? checkbox!.attributes['year']!.trim()
-              : cell(2),
-          jatuhTempo: cell(3),
-          namaWp: cell(4),
-          kecamatan: cell(5),
-          kelurahan: cell(6),
-          pokok: cell(7),
-          denda: cell(8),
-          total: cell(9),
-        );
-      }).toList();
-      if (members.isEmpty) {
-        return const KolektifMemberListResult(
-          errorMessage: 'Grup ini belum punya anggota.',
-        );
-      }
-      return KolektifMemberListResult(members: members);
-    } on FormatException {
-      return const KolektifMemberListResult(
-        errorMessage:
-            'Gagal membaca daftar anggota — format respons tidak sesuai dugaan.',
-      );
-    }
+    return KolektifMemberListResult(members: members);
   }
 
   static KolektifActionResult parseKolektifActionJson(
@@ -557,11 +602,15 @@ class StaffPortalParser {
     int? statusCode,
     String? location,
   }) {
-    if (isSessionExpired(body, statusCode: statusCode, location: location)) {
-      return const KolektifActionResult(
+    final expired = _sessionExpiredError(
+      body,
+      statusCode: statusCode,
+      location: location,
+    );
+    if (expired != null) {
+      return KolektifActionResult(
         success: false,
-        message:
-            'Sesi login ke Portal Petugas telah kedaluwarsa. Silakan masuk kembali melalui Menu Petugas.',
+        message: expired,
         responsDikenali: false,
       );
     }
@@ -597,55 +646,46 @@ class StaffPortalParser {
     int? statusCode,
     String? location,
   }) {
-    if (isSessionExpired(body, statusCode: statusCode, location: location)) {
-      return const KolektifListResult(
-        errorMessage:
-            'Sesi login ke Portal Petugas telah kedaluwarsa. Silakan masuk kembali melalui Menu Petugas.',
-      );
+    final decoded = _decodeDataTablesRows(
+      body,
+      statusCode: statusCode,
+      location: location,
+      invalidFormatMessage: 'Format respons daftar grup tidak dikenali.',
+      parseErrorMessage:
+          'Gagal membaca daftar grup — format respons tidak sesuai dugaan.',
+    );
+    if (decoded.errorMessage != null) {
+      return KolektifListResult(errorMessage: decoded.errorMessage);
     }
-    try {
-      final decoded = jsonDecode(body);
-      if (decoded is! Map || decoded['data'] is! List) {
-        return const KolektifListResult(
-          errorMessage: 'Format respons daftar grup tidak dikenali.',
-        );
-      }
-      final rows = (decoded['data'] as List).whereType<List>();
-      final groups = rows.map((row) {
-        String cell(int i) => i < row.length ? stripHtml('${row[i]}') : '';
-        final aksi = _parseKolektifAksiCell(row.isNotEmpty ? '${row[0]}' : '');
-        final kel = _parseKolektifKelurahanCell(
-          row.length > 8 ? '${row[8]}' : '',
-        );
-        return KolektifGroup(
-          id: aksi.id,
-          statusCode: aksi.statusCode,
-          canDelete: aksi.canDelete,
-          canEdit: aksi.canEdit,
-          canPrintSurat: aksi.canPrintSurat,
-          kelurahanCode: kel.kode,
-          namaGroup: cell(1),
-          namaKolektor: cell(2),
-          hpKolektor: cell(3),
-          anggota: cell(4),
-          kodeBayar: cell(5),
-          status: cell(6),
-          kecamatan: cell(7),
-          kelurahan: kel.nama,
-          keterangan: cell(9),
-          tanggalKadaluarsa: cell(10),
-        );
-      }).toList();
-      if (groups.isEmpty) {
-        return const KolektifListResult(errorMessage: 'Tidak ada data.');
-      }
-      return KolektifListResult(groups: groups);
-    } on FormatException {
-      return const KolektifListResult(
-        errorMessage:
-            'Gagal membaca daftar grup — format respons tidak sesuai dugaan.',
+
+    final groups = decoded.rows!.map((row) {
+      final aksi = _parseKolektifAksiCell(row.isNotEmpty ? '${row[0]}' : '');
+      final kel = _parseKolektifKelurahanCell(
+        row.length > 8 ? '${row[8]}' : '',
       );
+      return KolektifGroup(
+        id: aksi.id,
+        statusCode: aksi.statusCode,
+        canDelete: aksi.canDelete,
+        canEdit: aksi.canEdit,
+        canPrintSurat: aksi.canPrintSurat,
+        kelurahanCode: kel.kode,
+        namaGroup: _cellText(row, 1),
+        namaKolektor: _cellText(row, 2),
+        hpKolektor: _cellText(row, 3),
+        anggota: _cellText(row, 4),
+        kodeBayar: _cellText(row, 5),
+        status: _cellText(row, 6),
+        kecamatan: _cellText(row, 7),
+        kelurahan: kel.nama,
+        keterangan: _cellText(row, 9),
+        tanggalKadaluarsa: _cellText(row, 10),
+      );
+    }).toList();
+    if (groups.isEmpty) {
+      return const KolektifListResult(errorMessage: 'Tidak ada data.');
     }
+    return KolektifListResult(groups: groups);
   }
 
   static ({

@@ -258,3 +258,132 @@ class MapDusunZone {
     this.boundaryPolygon = const [],
   });
 }
+
+/// Pilihan provider lapisan peta dasar langsung.
+enum LiveMapProvider {
+  googleHybrid(
+    'https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}',
+    'Google Satelit (Foto + Jalan)',
+    'Satelit + Jalan',
+    Icons.satellite_alt_rounded,
+  ),
+  googleSatellite(
+    'https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}',
+    'Google Satelit (Foto Udara)',
+    'Satelit',
+    Icons.photo_camera_back_rounded,
+  ),
+  googleRoadmap(
+    'https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',
+    'Google Peta Jalan',
+    'Peta Jalan',
+    Icons.map_rounded,
+  ),
+  openStreetMap(
+    'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    'Peta Komunitas (OpenStreetMap)',
+    'Peta Komunitas',
+    Icons.public_rounded,
+  ),
+  rbiBig(
+    'https://geoservices.big.go.id/rbi/rest/services/BASEMAP/Rupabumi_Indonesia/MapServer/tile/{z}/{y}/{x}',
+    'Peta Rupabumi Indonesia (BIG)',
+    'Peta BIG',
+    Icons.account_balance_rounded,
+  );
+
+  final String urlTemplate;
+  final String label;
+  final String shortLabel;
+  final IconData icon;
+
+  const LiveMapProvider(
+    this.urlTemplate,
+    this.label,
+    this.shortLabel,
+    this.icon,
+  );
+}
+
+/// Informasi desa tetangga di Kecamatan Mande untuk lapisan masking wilayah sekitar.
+class NeighborDesaInfo {
+  final String name;
+  final String? kecamatan;
+  final List<LatLng> polygon;
+  final LatLng center;
+
+  const NeighborDesaInfo({
+    required this.name,
+    this.kecamatan,
+    required this.polygon,
+    required this.center,
+  });
+}
+
+/// Opsi pilihan kedusunan terpadu untuk bilah filter peta.
+class MapDusunOption {
+  final int number;
+  final String label;
+
+  const MapDusunOption({required this.number, required this.label});
+}
+
+/// Ringkasan jumlah titik objek pajak per status pembayaran dalam satu lintasan.
+class MapStatusCounts {
+  final int total;
+  final int lunas;
+  final int belumLunas;
+  final int sebagian;
+  final int fasum;
+
+  const MapStatusCounts({
+    required this.total,
+    required this.lunas,
+    required this.belumLunas,
+    required this.sebagian,
+    required this.fasum,
+  });
+
+  static const MapStatusCounts empty = MapStatusCounts(
+    total: 0,
+    lunas: 0,
+    belumLunas: 0,
+    sebagian: 0,
+    fasum: 0,
+  );
+
+  factory MapStatusCounts.fromDots(Iterable<MapTaxDot> dots) {
+    int total = 0;
+    int lunas = 0;
+    int belum = 0;
+    int sebagian = 0;
+    int fasum = 0;
+    for (final dot in dots) {
+      total++;
+      switch (dot.status) {
+        case MapDotStatus.lunas:
+          lunas++;
+        case MapDotStatus.belumLunas:
+          belum++;
+        case MapDotStatus.sebagian:
+          sebagian++;
+        case MapDotStatus.fasum:
+          fasum++;
+      }
+    }
+    return MapStatusCounts(
+      total: total,
+      lunas: lunas,
+      belumLunas: belum,
+      sebagian: sebagian,
+      fasum: fasum,
+    );
+  }
+
+  int countFor(MapDotStatus status) => switch (status) {
+    MapDotStatus.lunas => lunas,
+    MapDotStatus.belumLunas => belumLunas,
+    MapDotStatus.sebagian => sebagian,
+    MapDotStatus.fasum => fasum,
+  };
+}

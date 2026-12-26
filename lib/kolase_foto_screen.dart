@@ -1,7 +1,7 @@
 import 'dart:io';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:printing/printing.dart';
 
 import 'blok_data_store.dart';
@@ -10,6 +10,7 @@ import 'document_preview_screen.dart';
 import 'download_helper.dart';
 import 'feature_tour/feature_tour.dart';
 import 'image_crop_helper.dart';
+import 'kolase/kolase_widgets.dart';
 import 'kolase_foto_exporter.dart';
 import 'unity_lerp_widgets.dart';
 import 'user_friendly_error.dart';
@@ -129,7 +130,7 @@ class _KolaseFotoScreenState extends State<KolaseFotoScreen> {
     ];
   }
 
-  /// Memuat foto-foto dokumentasi dari BlokDataStore lokal sesuai blok yang dipilih
+  /// Memuat foto-foto dokumentasi dari BlokDataStore lokal sesuai blok yang dipilih.
   Future<void> _loadPhotos() async {
     setState(() => _loading = true);
     _photoFiles.clear();
@@ -186,7 +187,6 @@ class _KolaseFotoScreenState extends State<KolaseFotoScreen> {
     }
   }
 
-  /// Nama berkas PDF yang rapi
   String get _pdfFileName {
     final cleanBlok = _selectedBlok == 'Semua'
         ? 'semua_wilayah'
@@ -197,7 +197,6 @@ class _KolaseFotoScreenState extends State<KolaseFotoScreen> {
     return 'Dokumentasi_SPPT_${cleanBlok}_$stamp.pdf';
   }
 
-  /// Membuat Uint8List PDF dokumen F4
   Future<Uint8List> _generatePdfBytes() {
     return KolaseFotoExporter.buildPdf(
       imageBytesList: _photoBytes,
@@ -207,66 +206,69 @@ class _KolaseFotoScreenState extends State<KolaseFotoScreen> {
     );
   }
 
-  /// Buka layar pratinjau lengkap (PdfPreview / Print / Share)
-  Future<void> _bukaPratinjauLengkap() async {
+  /// Template Method terpusat untuk seluruh aksi ekspor PDF kolase (pratinjau,
+  /// simpan ke perangkat, cetak langsung, dan bagikan/buka eksternal).
+  Future<void> _executePdfAction({
+    required String emptyMessage,
+    required String busyMessage,
+    required String errorPrefix,
+    required Future<void> Function(
+      Uint8List pdfBytes,
+      String fileName,
+      ScaffoldMessengerState messenger,
+    )
+    action,
+  }) async {
     if (_photoBytes.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Belum ada foto dokumentasi untuk dicetak.'),
-        ),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(emptyMessage)));
       return;
     }
 
     setState(() {
       _busyExport = true;
-      _busyExportMessage = 'Menyusun pratinjau kolase PDF F4...';
+      _busyExportMessage = busyMessage;
     });
+    final messenger = ScaffoldMessenger.of(context);
     try {
       final pdfBytes = await _generatePdfBytes();
-      if (!mounted) return;
-      await Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) =>
-              DocumentPreviewScreen(pdfBytes: pdfBytes, fileName: _pdfFileName),
-        ),
-      );
+      await action(pdfBytes, _pdfFileName, messenger);
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Gagal membuat dokumen PDF: ${friendlyErrorMessage(e)}',
-          ),
-        ),
-      );
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('$errorPrefix: ${friendlyErrorMessage(e)}')),
+        );
+      }
     } finally {
       if (mounted) setState(() => _busyExport = false);
     }
   }
 
-  /// Simpan berkas PDF ke folder Android/media/id.cianjur.pbb/files/
-  Future<void> _simpanKeMedia() async {
-    if (_photoBytes.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Belum ada foto dokumentasi untuk disimpan.'),
+  Future<void> _bukaPratinjauLengkap() => _executePdfAction(
+    emptyMessage: 'Belum ada foto dokumentasi untuk dicetak.',
+    busyMessage: 'Menyusun pratinjau kolase PDF F4...',
+    errorPrefix: 'Gagal membuat dokumen PDF',
+    action: (pdfBytes, fileName, _) async {
+      if (!mounted) return;
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) =>
+              DocumentPreviewScreen(pdfBytes: pdfBytes, fileName: fileName),
         ),
       );
-      return;
-    }
+    },
+  );
 
-    setState(() {
-      _busyExport = true;
-      _busyExportMessage = 'Menyimpan dokumen PDF F4 ke perangkat...';
-    });
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      final pdfBytes = await _generatePdfBytes();
+  Future<void> _simpanKeMedia() => _executePdfAction(
+    emptyMessage: 'Belum ada foto dokumentasi untuk disimpan.',
+    busyMessage: 'Menyimpan dokumen PDF F4 ke perangkat...',
+    errorPrefix: 'Gagal menyimpan dokumen',
+    action: (pdfBytes, fileName, messenger) async {
       final savedPath = await DownloadHelper.saveBytes(
         pdfBytes,
-        _pdfFileName,
+        fileName,
         subfolder: 'files',
       );
       if (savedPath == null) return;
@@ -279,90 +281,40 @@ class _KolaseFotoScreenState extends State<KolaseFotoScreen> {
           duration: const Duration(seconds: 4),
         ),
       );
-    } catch (e) {
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text('Gagal menyimpan dokumen: ${friendlyErrorMessage(e)}'),
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _busyExport = false);
-    }
-  }
+    },
+  );
 
-  /// Cetak langsung via dialog printer
-  Future<void> _cetakLangsung() async {
-    if (_photoBytes.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Belum ada foto dokumentasi untuk dicetak.'),
-        ),
-      );
-      return;
-    }
+  Future<void> _cetakLangsung() => _executePdfAction(
+    emptyMessage: 'Belum ada foto dokumentasi untuk dicetak.',
+    busyMessage: 'Menyiapkan dokumen F4 untuk dicetak...',
+    errorPrefix: 'Gagal membuka printer',
+    action: (pdfBytes, fileName, _) => Printing.layoutPdf(
+      onLayout: (format) async => pdfBytes,
+      name: fileName,
+    ),
+  );
 
-    setState(() {
-      _busyExport = true;
-      _busyExportMessage = 'Menyiapkan dokumen F4 untuk dicetak...';
-    });
-    try {
-      final pdfBytes = await _generatePdfBytes();
-      await Printing.layoutPdf(
-        onLayout: (format) async => pdfBytes,
-        name: _pdfFileName,
-      );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Gagal membuka printer: ${friendlyErrorMessage(e)}'),
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _busyExport = false);
-    }
-  }
+  Future<void> _bagikanPdf() => _executePdfAction(
+    emptyMessage: isDesktopPlatform
+        ? 'Belum ada foto dokumentasi untuk dibuka.'
+        : 'Belum ada foto dokumentasi untuk dibagikan.',
+    busyMessage: isDesktopPlatform
+        ? 'Menyiapkan dokumen PDF F4 untuk dibuka...'
+        : 'Menyiapkan dokumen PDF F4 untuk dibagikan...',
+    errorPrefix: isDesktopPlatform
+        ? 'Gagal membuka dokumen'
+        : 'Gagal membagikan dokumen',
+    action: (pdfBytes, fileName, _) =>
+        Printing.sharePdf(bytes: pdfBytes, filename: fileName),
+  );
 
-  /// Bagikan dokumen PDF ke WhatsApp / aplikasi lain (atau buka eksternal di Desktop)
-  Future<void> _bagikanPdf() async {
-    if (_photoBytes.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            isDesktopPlatform
-                ? 'Belum ada foto dokumentasi untuk dibuka.'
-                : 'Belum ada foto dokumentasi untuk dibagikan.',
-          ),
-        ),
-      );
-      return;
-    }
-
-    setState(() {
-      _busyExport = true;
-      _busyExportMessage = isDesktopPlatform
-          ? 'Menyiapkan dokumen PDF F4 untuk dibuka...'
-          : 'Menyiapkan dokumen PDF F4 untuk dibagikan...';
-    });
-    try {
-      final pdfBytes = await _generatePdfBytes();
-      await Printing.sharePdf(bytes: pdfBytes, filename: _pdfFileName);
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              isDesktopPlatform
-                  ? 'Gagal membuka dokumen: ${friendlyErrorMessage(e)}'
-                  : 'Gagal membagikan dokumen: ${friendlyErrorMessage(e)}',
-            ),
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _busyExport = false);
-    }
+  List<Uint8List> _imagesForPage(int pageIndex) {
+    final capacity = _template.capacity;
+    final startIndex = pageIndex * capacity;
+    final endIndex = (startIndex + capacity > _photoBytes.length)
+        ? _photoBytes.length
+        : startIndex + capacity;
+    return _photoBytes.sublist(startIndex, endIndex);
   }
 
   @override
@@ -385,9 +337,7 @@ class _KolaseFotoScreenState extends State<KolaseFotoScreen> {
       child: Focus(
         autofocus: true,
         child: Scaffold(
-          backgroundColor: const Color(
-            0xFF1E1E1E,
-          ), // Dark theme canvas seperti screenshot
+          backgroundColor: const Color(0xFF1E1E1E),
           appBar: AppBar(
             backgroundColor: const Color(0xFF262626),
             foregroundColor: Colors.white,
@@ -397,7 +347,6 @@ class _KolaseFotoScreenState extends State<KolaseFotoScreen> {
               style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
             ),
             actions: [
-              // Filter Wilayah / Blok
               PopupMenuButton<String>(
                 key: _filterBlokKey,
                 tooltip: 'Pilih Cakupan Blok / Wilayah',
@@ -429,49 +378,10 @@ class _KolaseFotoScreenState extends State<KolaseFotoScreen> {
           ),
           body: Column(
             children: [
-              // Sub-header informasi cakupan & jumlah foto
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 8,
-                ),
-                color: const Color(0xFF2B2B2B),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        _selectedBlok == 'Semua'
-                            ? '1 Wilayah Penuh (Semua Blok)'
-                            : 'Wilayah: Blok $_selectedBlok',
-                        style: const TextStyle(
-                          color: Colors.white70,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.teal.shade900,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Text(
-                        '${_photoBytes.length} Foto • Kertas F4',
-                        style: TextStyle(
-                          color: Colors.teal.shade200,
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+              KolaseScopeSubHeader(
+                selectedBlok: _selectedBlok,
+                photoCount: _photoBytes.length,
               ),
-
               SmoothActivityBanner(
                 isActive: _busyExport,
                 message: _busyExportMessage,
@@ -479,8 +389,6 @@ class _KolaseFotoScreenState extends State<KolaseFotoScreen> {
                 accentColor: Colors.tealAccent.shade700,
                 margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               ),
-
-              // Area Canvas Preview (Kertas F4 di background gelap)
               Expanded(
                 key: _previewCanvasKey,
                 child: AnimatedSwitcher(
@@ -498,57 +406,10 @@ class _KolaseFotoScreenState extends State<KolaseFotoScreen> {
                           badgeText: 'Memuat gambar dokumentasi',
                         )
                       : _photoBytes.isEmpty
-                      ? Center(
+                      ? KolaseEmptyState(
                           key: const ValueKey('kolase-empty'),
-                          child: Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.photo_library_outlined,
-                                  size: 64,
-                                  color: Colors.grey.shade600,
-                                ),
-                                const SizedBox(height: 16),
-                                Text(
-                                  _selectedBlok == 'Semua'
-                                      ? 'Belum ada foto dokumentasi di semua blok.'
-                                      : 'Belum ada foto dokumentasi di Blok $_selectedBlok.',
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                const SizedBox(height: 8),
-                                const Text(
-                                  'Kolase memuat gambar dokumentasi petugas yang tersimpan di Data DHKP.',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    color: Colors.white70,
-                                    fontSize: 13,
-                                  ),
-                                ),
-                                const SizedBox(height: 20),
-                                OutlinedButton.icon(
-                                  onPressed: _loadPhotos,
-                                  icon: const Icon(
-                                    Icons.refresh,
-                                    color: Colors.tealAccent,
-                                  ),
-                                  label: const Text(
-                                    'Muat Ulang Foto',
-                                    style: TextStyle(color: Colors.white),
-                                  ),
-                                  style: OutlinedButton.styleFrom(
-                                    side: const BorderSide(color: Colors.teal),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
+                          selectedBlok: _selectedBlok,
+                          onReload: _loadPhotos,
                         )
                       : Column(
                           key: const ValueKey('kolase-content'),
@@ -561,387 +422,61 @@ class _KolaseFotoScreenState extends State<KolaseFotoScreen> {
                                   setState(() => _currentPreviewPage = idx);
                                 },
                                 itemBuilder: (context, pageIdx) {
-                                  return _buildF4PagePreview(
-                                    pageIndex: pageIdx,
-                                    totalPages: totalPages,
+                                  return KolaseF4PagePreview(
+                                    pageImages: _imagesForPage(pageIdx),
+                                    template: _template,
+                                    isFirstPage: pageIdx == 0,
                                     judul: judul,
                                   );
                                 },
                               ),
                             ),
-                            // Indikator Halaman
                             if (totalPages > 1)
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 4,
-                                ),
-                                child: Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    IconButton(
-                                      icon: const Icon(
-                                        Icons.chevron_left,
-                                        color: Colors.white70,
-                                      ),
-                                      onPressed: _currentPreviewPage > 0
-                                          ? () => _pageController.previousPage(
-                                              duration: const Duration(
-                                                milliseconds: 300,
-                                              ),
-                                              curve: Curves.easeInOut,
-                                            )
-                                          : null,
-                                    ),
-                                    Text(
-                                      'Halaman ${_currentPreviewPage + 1} dari $totalPages',
-                                      style: const TextStyle(
-                                        color: Colors.white70,
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w500,
-                                      ),
-                                    ),
-                                    IconButton(
-                                      icon: const Icon(
-                                        Icons.chevron_right,
-                                        color: Colors.white70,
-                                      ),
-                                      onPressed:
-                                          _currentPreviewPage < totalPages - 1
-                                          ? () => _pageController.nextPage(
-                                              duration: const Duration(
-                                                milliseconds: 300,
-                                              ),
-                                              curve: Curves.easeInOut,
-                                            )
-                                          : null,
-                                    ),
-                                  ],
-                                ),
+                              KolasePageIndicator(
+                                currentPage: _currentPreviewPage,
+                                totalPages: totalPages,
+                                onPrevious: _currentPreviewPage > 0
+                                    ? () => _pageController.previousPage(
+                                        duration: const Duration(
+                                          milliseconds: 300,
+                                        ),
+                                        curve: Curves.easeInOut,
+                                      )
+                                    : null,
+                                onNext: _currentPreviewPage < totalPages - 1
+                                    ? () => _pageController.nextPage(
+                                        duration: const Duration(
+                                          milliseconds: 300,
+                                        ),
+                                        curve: Curves.easeInOut,
+                                      )
+                                    : null,
                               ),
                           ],
                         ),
                 ),
               ),
-
-              // Bagian Bawah: Selector Template Grid & Action Bar
-              _buildBottomToolbar(),
+              KolaseBottomToolbar(
+                selectedTemplate: _template,
+                busyExport: _busyExport,
+                templateGridBarKey: _templateGridBarKey,
+                bottomActionRowKey: _bottomActionRowKey,
+                onTemplateSelected: (template) {
+                  if (_template != template) {
+                    setState(() {
+                      _template = template;
+                      _currentPreviewPage = 0;
+                    });
+                  }
+                },
+                onSavePdf: _simpanKeMedia,
+                onPrintDirect: _cetakLangsung,
+                onSharePdf: _bagikanPdf,
+                onOpenFullPreview: _bukaPratinjauLengkap,
+              ),
             ],
           ),
         ),
-      ),
-    );
-  }
-
-  /// Membuat pratinjau lembar kertas F4
-  Widget _buildF4PagePreview({
-    required int pageIndex,
-    required int totalPages,
-    required String judul,
-  }) {
-    final capacity = _template.capacity;
-    final startIndex = pageIndex * capacity;
-    final endIndex = (startIndex + capacity > _photoBytes.length)
-        ? _photoBytes.length
-        : startIndex + capacity;
-    final pageImages = _photoBytes.sublist(startIndex, endIndex);
-
-    final isFirstPage = pageIndex == 0;
-
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        child: AspectRatio(
-          aspectRatio: 21.5 / 33.0, // Rasio Kertas F4 (Folio)
-          child: Container(
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(4),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withAlpha(120),
-                  blurRadius: 12,
-                  spreadRadius: 2,
-                  offset: const Offset(0, 4),
-                ),
-              ],
-            ),
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // Judul HANYA pada halaman pertama di paling atas
-                if (isFirstPage) ...[
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Text(
-                      judul,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: Colors.black87,
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                ],
-                // Area Grid Foto
-                Expanded(
-                  child: _buildPreviewGrid(
-                    images: pageImages,
-                    rows: _template.rows,
-                    cols: _template.cols,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// Grid foto untuk pratinjau lembar kertas
-  Widget _buildPreviewGrid({
-    required List<Uint8List> images,
-    required int rows,
-    required int cols,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        for (var r = 0; r < rows; r++)
-          Expanded(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (var c = 0; c < cols; c++)
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.all(2),
-                      child: Builder(
-                        builder: (_) {
-                          final idx = r * cols + c;
-                          if (idx < images.length) {
-                            return Container(
-                              decoration: BoxDecoration(
-                                color: Colors.grey.shade100,
-                                border: Border.all(
-                                  color: Colors.grey.shade300,
-                                  width: 0.5,
-                                ),
-                              ),
-                              child: Center(
-                                child: AspectRatio(
-                                  aspectRatio: 1.0,
-                                  child: Image.memory(
-                                    images[idx],
-                                    fit: BoxFit.cover,
-                                    cacheWidth: 400,
-                                  ),
-                                ),
-                              ),
-                            );
-                          }
-                          return const SizedBox();
-                        },
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-      ],
-    );
-  }
-
-  /// Toolbar bawah: Template cards + tombol aksi simpan/cetak/bagikan
-  Widget _buildBottomToolbar() {
-    return Container(
-      color: const Color(0xFF262626),
-      child: SafeArea(
-        top: false,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // Baris Template Grid Cards (1x2, 2x1, 2x2, 2x3, 3x2, 3x3)
-            Container(
-              key: _templateGridBarKey,
-              height: 84,
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                children: [
-                  for (final t in KolaseGridTemplate.values)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
-                      child: _buildTemplateCard(t),
-                    ),
-                ],
-              ),
-            ),
-            const Divider(color: Colors.white12, height: 1),
-
-            // Baris Tombol Aksi: Simpan ke Media, Cetak, Bagikan, & Centang Hijau
-            Padding(
-              key: _bottomActionRowKey,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              child: Row(
-                children: [
-                  // Simpan berkas PDF
-                  OutlinedButton.icon(
-                    onPressed: _busyExport ? null : _simpanKeMedia,
-                    icon: const Icon(Icons.save_alt_rounded, size: 18),
-                    label: const Text('Simpan PDF'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      side: const BorderSide(color: Colors.white24),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 12,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-
-                  // Cetak Langsung
-                  OutlinedButton.icon(
-                    onPressed: _busyExport ? null : _cetakLangsung,
-                    icon: const Icon(Icons.print_rounded, size: 18),
-                    label: const Text('Cetak'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      side: const BorderSide(color: Colors.white24),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 12,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-
-                  // Bagikan PDF (Mobile) / Buka PDF (Desktop)
-                  IconButton(
-                    onPressed: _busyExport ? null : _bagikanPdf,
-                    icon: Icon(
-                      isDesktopPlatform
-                          ? Icons.open_in_new_outlined
-                          : Icons.share_outlined,
-                      color: Colors.white70,
-                    ),
-                    tooltip: isDesktopPlatform
-                        ? 'Buka PDF'
-                        : 'Bagikan Dokumen PDF',
-                  ),
-
-                  const Spacer(),
-
-                  // Tombol Centang Hijau Besar (Selesai / Buka Pratinjau Lengkap)
-                  FloatingActionButton.small(
-                    onPressed: _busyExport ? null : _bukaPratinjauLengkap,
-                    backgroundColor: Colors.teal,
-                    foregroundColor: Colors.white,
-                    tooltip: 'Lihat Pratinjau & Selesai',
-                    child: _busyExport
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Colors.white,
-                            ),
-                          )
-                        : const Icon(Icons.check, size: 22),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// Kartu thumbnail template grid
-  Widget _buildTemplateCard(KolaseGridTemplate template) {
-    final isSelected = _template == template;
-    return InkWell(
-      onTap: () {
-        if (_template != template) {
-          setState(() {
-            _template = template;
-            _currentPreviewPage = 0;
-          });
-        }
-      },
-      borderRadius: BorderRadius.circular(6),
-      child: Container(
-        width: 58,
-        decoration: BoxDecoration(
-          color: isSelected
-              ? Colors.teal.withAlpha(50)
-              : const Color(0xFF333333),
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(
-            color: isSelected ? Colors.tealAccent : Colors.white12,
-            width: isSelected ? 1.5 : 1,
-          ),
-        ),
-        padding: const EdgeInsets.all(4),
-        child: Column(
-          children: [
-            Expanded(
-              child: _buildMiniGridThumbnail(
-                template.rows,
-                template.cols,
-                isSelected,
-              ),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              template.label,
-              style: TextStyle(
-                color: isSelected ? Colors.tealAccent : Colors.white70,
-                fontSize: 11,
-                fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// Miniatur diagram grid kotak-kotak untuk kartu template
-  Widget _buildMiniGridThumbnail(int rows, int cols, bool isSelected) {
-    return Container(
-      padding: const EdgeInsets.all(2),
-      decoration: BoxDecoration(
-        color: Colors.white10,
-        borderRadius: BorderRadius.circular(2),
-      ),
-      child: Column(
-        children: [
-          for (var r = 0; r < rows; r++)
-            Expanded(
-              child: Row(
-                children: [
-                  for (var c = 0; c < cols; c++)
-                    Expanded(
-                      child: Container(
-                        margin: const EdgeInsets.all(1),
-                        decoration: BoxDecoration(
-                          color: isSelected
-                              ? Colors.teal.shade200
-                              : Colors.white60,
-                          borderRadius: BorderRadius.circular(1),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-        ],
       ),
     );
   }

@@ -3,19 +3,15 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
-import 'blok_data_store.dart';
-import 'blok_record.dart';
 import 'currency_format.dart';
-import 'document_preview_screen.dart';
-import 'download_helper.dart';
 import 'feature_tour/feature_tour.dart';
 import 'kolektif_import_screen.dart';
 import 'kolektif_nop_berkas.dart';
-import 'monitoring/monitoring_result_exporter.dart';
-import 'native_file_helper.dart';
-import 'nop_helper.dart';
+import 'monitoring/staff_export_coordinator.dart';
+import 'staff_portal/kolektif_action_helper.dart';
+import 'staff_portal/kolektif_group_dialogs.dart';
+import 'staff_portal/kolektif_member_dhkp_sync_service.dart';
 import 'staff_portal_client.dart';
 import 'ui/app_design_system.dart';
 import 'user_friendly_error.dart';
@@ -45,12 +41,12 @@ import 'user_friendly_error.dart';
 /// dua-langkah seperti di sana, cukup satu konfirmasi.
 class KelolaAnggotaScreen extends StatefulWidget {
   static const String syncedGroupsPrefKey =
-      'kelola_anggota_auto_synced_groups_v1';
-  static final Set<String> _syncedGroupIdsMemory = <String>{};
+      KolektifMemberDhkpSyncService.syncedGroupsPrefKey;
 
   @visibleForTesting
   static void resetSyncedGroupsForTesting() {
-    _syncedGroupIdsMemory.clear();
+    // ignore: invalid_use_of_visible_for_testing_member
+    KolektifMemberDhkpSyncService.resetForTesting();
   }
 
   final StaffPortalClient client;
@@ -86,6 +82,7 @@ class _KelolaAnggotaScreenState extends State<KelolaAnggotaScreen> {
   final _nop = TextEditingController();
   final _tahunPajak = TextEditingController(text: '${DateTime.now().year}');
   final _scroll = ScrollController();
+  final _dhkpSyncService = KolektifMemberDhkpSyncService();
   String _buku = '1';
 
   bool _loading = false;
@@ -98,30 +95,9 @@ class _KelolaAnggotaScreenState extends State<KelolaAnggotaScreen> {
   /// Grup yang sudah difinalkan / dibayar / kedaluwarsa tidak bisa diubah
   /// anggotanya — halaman aslinya menyembunyikan seluruh form-nya untuk
   /// status selain Draft, jadi di sini pun begitu.
-  bool get _bisaDiubah => widget.group.statusCode == '0';
+  bool get _bisaDiubah => widget.group.isDraft;
 
-  /// Hanya benar-benar lunas bila statusCode == '2' (Sudah Dibayar).
-  /// Grup berstatus Draft ('0'), Siap Dibayar ('1'), atau Kedaluwarsa ('99')
-  /// belum dibayar sehingga TIDAK boleh otomatis ditandai 'Sudah Bayar' di DHKP.
-  bool get _isGroupPaid {
-    final code = widget.group.statusCode.trim();
-    if (code == '2') return true;
-    if (code == '0' || code == '1' || code == '99') return false;
-    final lower = widget.group.status.trim().toLowerCase();
-    return lower.contains('sudah bayar') ||
-        lower.contains('sudah dibayar') ||
-        lower.contains('sudah di bayar') ||
-        lower.contains('lunas');
-  }
-
-  static const _bukuOptions = [
-    ('1', 'Buku 1'),
-    ('12', 'Buku 1,2'),
-    ('123', 'Buku 1,2,3'),
-    ('2', 'Buku 2'),
-    ('23', 'Buku 2,3'),
-    ('3', 'Buku 3'),
-  ];
+  void _setAksiBerjalan(bool value) => setState(() => _aksiBerjalan = value);
 
   @override
   void initState() {
@@ -259,122 +235,31 @@ class _KelolaAnggotaScreenState extends State<KelolaAnggotaScreen> {
 
   String get _judulBerkas => 'Anggota ${widget.group.namaGroup}';
 
-  Future<MonitoringExportFormat?> _pilihFormat(String judul) {
-    return showDialog<MonitoringExportFormat>(
-      context: context,
-      builder: (ctx) => SimpleDialog(
-        title: Text(judul),
-        children: [
-          for (final format in MonitoringExportFormat.values)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(ctx, format),
-              child: Text(format.label),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _unduh(KolektifMemberListResult hasil) async {
-    final format = await _pilihFormat('Unduh Sebagai');
-    if (format == null || !mounted) return;
-    setState(() => _aksiBerjalan = true);
-    try {
-      final bytes = await MonitoringResultExporter.build(
-        format,
-        _sebagaiTabel(hasil),
-        _judulBerkas,
-      );
-      final namaBerkas = MonitoringResultExporter.fileName(
-        format,
-        _judulBerkas,
-        prefix: 'anggota',
-      );
-      final lokasi = await DownloadHelper.saveBytes(bytes, namaBerkas);
-      if (!mounted || lokasi == null) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Tersimpan: ${friendlyFileName(lokasi)}'),
-          action: isDesktopPlatform
-              ? SnackBarAction(
-                  label: 'Buka Folder',
-                  onPressed: () => NativeFileHelper.showInFileManager(lokasi),
-                )
-              : null,
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      _snack(
-        friendlyErrorMessage(
-          e,
-          fallback: 'Gagal mengunduh berkas. Silakan coba lagi.',
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _aksiBerjalan = false);
-    }
-  }
-
-  Future<void> _bagikan(KolektifMemberListResult hasil) async {
-    final format = await _pilihFormat('Bagikan Sebagai');
-    if (format == null || !mounted) return;
-    setState(() => _aksiBerjalan = true);
-    try {
-      final bytes = await MonitoringResultExporter.build(
-        format,
-        _sebagaiTabel(hasil),
-        _judulBerkas,
-      );
-      final namaBerkas = MonitoringResultExporter.fileName(
-        format,
-        _judulBerkas,
-        prefix: 'anggota',
-      );
-      await NativeFileHelper.shareBytes(
-        bytes: bytes,
-        fileName: namaBerkas,
-        mimeType: DownloadHelper.mimeTypeFor(namaBerkas),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      _snack(
-        friendlyErrorMessage(
-          e,
-          fallback: 'Gagal membagikan berkas. Silakan coba lagi.',
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _aksiBerjalan = false);
-    }
-  }
-
-  Future<void> _cetak(KolektifMemberListResult hasil) async {
-    setState(() => _aksiBerjalan = true);
-    try {
-      final bytes = await MonitoringResultExporter.build(
-        MonitoringExportFormat.pdf,
-        _sebagaiTabel(hasil),
-        _judulBerkas,
-      );
-      if (!mounted) return;
-      await DocumentPreviewScreen.printOrPreview(
+  Future<void> _unduh(KolektifMemberListResult hasil) =>
+      StaffExportCoordinator.downloadTable(
         context,
-        pdfBytes: bytes,
-        fileName: '$_judulBerkas.pdf',
+        table: _sebagaiTabel(hasil),
+        title: _judulBerkas,
+        prefix: 'anggota',
+        onBusyChanged: _setAksiBerjalan,
       );
-    } catch (e) {
-      if (!mounted) return;
-      _snack(
-        friendlyErrorMessage(
-          e,
-          fallback: 'Gagal menyiapkan cetakan. Silakan coba lagi.',
-        ),
+
+  Future<void> _bagikan(KolektifMemberListResult hasil) =>
+      StaffExportCoordinator.shareTable(
+        context,
+        table: _sebagaiTabel(hasil),
+        title: _judulBerkas,
+        prefix: 'anggota',
+        onBusyChanged: _setAksiBerjalan,
       );
-    } finally {
-      if (mounted) setState(() => _aksiBerjalan = false);
-    }
-  }
+
+  Future<void> _cetak(KolektifMemberListResult hasil) =>
+      StaffExportCoordinator.printTablePdf(
+        context,
+        table: _sebagaiTabel(hasil),
+        title: _judulBerkas,
+        onBusyChanged: _setAksiBerjalan,
+      );
 
   Future<void> _muat() async {
     setState(() {
@@ -393,7 +278,16 @@ class _KelolaAnggotaScreenState extends State<KelolaAnggotaScreen> {
         _result = result;
         _tampil = _pageSize;
       });
-      await _sinkronkanAnggotaKeDhkpSekali(result);
+      final syncedCount = await _dhkpSyncService.syncPaidGroupMembersOnce(
+        group: widget.group,
+        result: result,
+      );
+      if (mounted && syncedCount > 0) {
+        KolektifActionHelper.showSnack(
+          context,
+          '$syncedCount data anggota otomatis disinkronkan menjadi Sudah Bayar di DHKP.',
+        );
+      }
     } catch (e) {
       if (!mounted) return;
       setState(
@@ -406,188 +300,6 @@ class _KelolaAnggotaScreenState extends State<KelolaAnggotaScreen> {
       );
     } finally {
       if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  /// Otomatis menyinkronkan seluruh anggota di dalam grup ini ke database DHKP
-  /// lokal ([BlokDataStore]) menjadi berstatus `Sudah Bayar` saat halaman
-  /// `Kelola Anggota` dibuka pertama kali — **HANYA** jika grup kolektif
-  /// benar-benar sudah berstatus lunas (`statusCode == '2'` / Sudah Dibayar).
-  ///
-  /// Grup berstatus Draft (`0`), Siap Dibayar (`1`), atau Kedaluwarsa (`99`)
-  /// dilewati agar tidak pernah merusak data DHKP lokal.
-  ///
-  /// Hanya berjalan **1 kali** untuk setiap grup lunas: jika pengguna membuka
-  /// halaman ini untuk ke-2 kalinya (atau memuat ulang), proses sinkronisasi
-  /// otomatis ini tidak akan dijalankan lagi.
-  Future<void> _sinkronkanAnggotaKeDhkpSekali(
-    KolektifMemberListResult result,
-  ) async {
-    if (!_isGroupPaid) return;
-    if (result.errorMessage != null || result.members.isEmpty) return;
-
-    final groupKey = widget.group.id.trim().isNotEmpty
-        ? widget.group.id.trim()
-        : widget.group.namaGroup.trim();
-    if (groupKey.isEmpty) return;
-
-    if (KelolaAnggotaScreen._syncedGroupIdsMemory.contains(groupKey)) {
-      return;
-    }
-
-    SharedPreferences? prefs;
-    List<String> syncedList = const <String>[];
-    try {
-      prefs = await SharedPreferences.getInstance();
-      syncedList =
-          prefs.getStringList(KelolaAnggotaScreen.syncedGroupsPrefKey) ??
-          const <String>[];
-      if (syncedList.contains(groupKey)) {
-        KelolaAnggotaScreen._syncedGroupIdsMemory.add(groupKey);
-        return;
-      }
-    } catch (_) {
-      // Tetap lanjutkan dengan penanda di memori jika SharedPreferences gagal.
-    }
-
-    // Tandai langsung agar pembukaan ke-2 tidak pernah menjalankan sistem ini lagi.
-    KelolaAnggotaScreen._syncedGroupIdsMemory.add(groupKey);
-    if (prefs != null) {
-      try {
-        await prefs.setStringList(
-          KelolaAnggotaScreen.syncedGroupsPrefKey,
-          <String>{...syncedList, groupKey}.toList(),
-        );
-      } catch (_) {}
-    }
-
-    try {
-      final allRecords = await BlokDataStore.instance.loadAll();
-      final keyToExisting = <String, BlokRecord>{
-        for (final r in allRecords) r.uniqueKey: r,
-      };
-      final nopToTemplate = <String, BlokRecord>{
-        for (final r in allRecords) r.nop: r,
-      };
-
-      final now = DateTime.now();
-      final nowStr =
-          '${now.year.toString().padLeft(4, '0')}-'
-          '${now.month.toString().padLeft(2, '0')}-'
-          '${now.day.toString().padLeft(2, '0')} '
-          '${now.hour.toString().padLeft(2, '0')}:'
-          '${now.minute.toString().padLeft(2, '0')}:'
-          '${now.second.toString().padLeft(2, '0')}';
-
-      final toUpsert = <String, BlokRecord>{};
-
-      for (final m in result.members) {
-        final cleanNop = m.nop.replaceAll(RegExp(r'[^0-9]'), '');
-        if (cleanNop.length != 18) continue;
-
-        final tahun = m.tahunPajak.trim().isNotEmpty
-            ? m.tahunPajak.trim()
-            : '${now.year}';
-        final key = '$cleanNop|$tahun';
-        final existing = toUpsert[key] ?? keyToExisting[key];
-        final template = existing ?? nopToTemplate[cleanNop];
-
-        final pokokVal = parseAngkaServer(m.pokok);
-        final String resolvedPbb;
-        if (pokokVal > 0) {
-          resolvedPbb = cleanNominalRupiah(pokokVal);
-        } else if (existing != null && existing.jumlahPbbValue > 0) {
-          resolvedPbb = existing.jumlahPbb;
-        } else {
-          resolvedPbb = 'Rp 0';
-        }
-
-        final hasExistingPaidDate =
-            existing != null &&
-            existing.isPaid &&
-            existing.tanggalBayar.trim().isNotEmpty &&
-            existing.tanggalBayar.trim() != '-' &&
-            existing.tanggalBayar.trim() != '0';
-        final effTgl = hasExistingPaidDate ? existing.tanggalBayar : nowStr;
-
-        final hasExistingPaidNote =
-            existing != null &&
-            existing.isPaid &&
-            existing.catatan.trim().toLowerCase().startsWith('sudah bayar');
-        final String catatanBayar;
-        if (hasExistingPaidNote) {
-          catatanBayar = existing.catatan;
-        } else if (pokokVal == 0 &&
-            (existing == null || existing.jumlahPbbValue == 0)) {
-          catatanBayar = 'Sudah bayar (Ketetapan Rp 0 / Nihil)';
-        } else {
-          catatanBayar = formatCatatanSudahBayar(effTgl, tahun);
-        }
-
-        final isTp = pokokVal > 2000000 || (existing?.isTargetPemda ?? false);
-
-        if (existing != null) {
-          final updated = existing.copyWith(
-            statusBayar: 'Sudah Bayar',
-            tanggalBayar: effTgl,
-            jumlahPbb: resolvedPbb,
-            namaWajibPajak: m.namaWp.trim().isNotEmpty
-                ? m.namaWp.trim()
-                : existing.namaWajibPajak,
-            kecamatan: m.kecamatan.trim().isNotEmpty
-                ? m.kecamatan.trim()
-                : existing.kecamatan,
-            kelurahan: m.kelurahan.trim().isNotEmpty
-                ? m.kelurahan.trim()
-                : existing.kelurahan,
-            isTargetPemda: isTp,
-            catatan: catatanBayar,
-          );
-          toUpsert[key] = updated;
-        } else {
-          final created = BlokRecord(
-            nop: cleanNop,
-            namaWajibPajak: m.namaWp.trim().isNotEmpty
-                ? m.namaWp.trim()
-                : (template?.namaWajibPajak ??
-                      'WP ${nopBlok(cleanNop)}/${nopWilayah(cleanNop)}'),
-            tahunBayar: tahun,
-            tanggalBayar: effTgl,
-            jumlahPbb: resolvedPbb,
-            statusBayar: 'Sudah Bayar',
-            isTargetPemda: isTp,
-            catatan: catatanBayar,
-            luasBumi: template?.luasBumi ?? '',
-            luasBangunan: template?.luasBangunan ?? '',
-            njopBumi: template?.njopBumi ?? '',
-            njopBangunan: template?.njopBangunan ?? '',
-            kecamatan: m.kecamatan.trim().isNotEmpty
-                ? m.kecamatan.trim()
-                : (template?.kecamatan ?? ''),
-            kelurahan: m.kelurahan.trim().isNotEmpty
-                ? m.kelurahan.trim()
-                : (template?.kelurahan ??
-                      (widget.group.kelurahan.trim().isNotEmpty
-                          ? widget.group.kelurahan.trim()
-                          : '')),
-            alamatObjek: template?.alamatObjek ?? '',
-            alamatWp: template?.alamatWp ?? '',
-            rtObjek: template?.rtObjek ?? '',
-          );
-          toUpsert[key] = created;
-        }
-      }
-
-      if (toUpsert.isNotEmpty) {
-        await BlokDataStore.instance.upsertAll(toUpsert.values);
-        if (mounted) {
-          _snack(
-            '${toUpsert.length} data anggota otomatis disinkronkan menjadi Sudah Bayar di DHKP.',
-          );
-        }
-      }
-    } catch (e) {
-      debugPrint('Gagal sinkron otomatis anggota kolektif ke DHKP: $e');
     }
   }
 
@@ -608,9 +320,11 @@ class _KelolaAnggotaScreenState extends State<KelolaAnggotaScreen> {
     final nop = _nop.text.trim();
     final tahun = _tahunPajak.text.trim();
     if (nop.isEmpty) {
-      _pesan(
-        'NOP belum diisi',
-        'Isi dulu NOP yang mau dimasukkan. Pakai koma (,) sebagai pemisah kalau lebih dari satu.',
+      KolektifActionHelper.showInfoDialog(
+        context,
+        title: 'NOP belum diisi',
+        message:
+            'Isi dulu NOP yang mau dimasukkan. Pakai koma (,) sebagai pemisah kalau lebih dari satu.',
       );
       return;
     }
@@ -619,12 +333,20 @@ class _KelolaAnggotaScreenState extends State<KelolaAnggotaScreen> {
       kelurahanCode: widget.group.kelurahanCode,
     );
     if (terurai.error != null) {
-      _pesan('NOP belum bisa dibaca', terurai.error!);
+      KolektifActionHelper.showInfoDialog(
+        context,
+        title: 'NOP belum bisa dibaca',
+        message: terurai.error!,
+      );
       return;
     }
     final masalahTahun = _masalahTahun(tahun);
     if (masalahTahun != null) {
-      _pesan('Tahun pajak tidak wajar', masalahTahun);
+      KolektifActionHelper.showInfoDialog(
+        context,
+        title: 'Tahun pajak tidak wajar',
+        message: masalahTahun,
+      );
       return;
     }
 
@@ -632,50 +354,30 @@ class _KelolaAnggotaScreenState extends State<KelolaAnggotaScreen> {
     // NOP hasil uraian ditampilkan lengkap 18 angka, bukan apa yang diketik —
     // supaya kalau singkatannya melebar jadi NOP milik orang lain, kelihatan
     // sebelum terkirim.
-    final lanjut = await _konfirmasi(
-      judul: 'Tambahkan ke grup?',
-      isi:
+    final hasil = await KolektifActionHelper.confirmAndExecute(
+      context,
+      confirmTitle: 'Tambahkan ke grup?',
+      confirmMessage:
           '${daftar.length} NOP akan dimasukkan ke grup "${widget.group.namaGroup}" '
-          'untuk tahun pajak $tahun, ${_bukuOptions.firstWhere((b) => b.$1 == _buku).$2}.\n\n'
+          'untuk tahun pajak $tahun, ${BukuOption.labelFor(_buku)}.\n\n'
           '${daftar.join('\n')}',
-      labelAksi: 'Tambahkan',
-      warna: null,
-    );
-    if (lanjut != true || !mounted) return;
-
-    setState(() => _aksiBerjalan = true);
-    KolektifActionResult hasil;
-    try {
-      hasil = await widget.client.addKolektifMember(
+      actionLabel: 'Tambahkan',
+      onBusyChanged: _setAksiBerjalan,
+      action: () => widget.client.addKolektifMember(
         groupId: widget.group.id,
         nop: daftar.join(','),
         tahunPajak: tahun,
         buku: _buku,
         kelurahanCode: widget.group.kelurahanCode,
-      );
-    } catch (e) {
-      hasil = KolektifActionResult(
-        success: false,
-        message:
-            'Koneksi terputus saat menunggu jawaban server, jadi hasilnya belum pasti. '
-            'Periksa dulu daftar anggota di bawah sebelum mencoba lagi.\n\n'
-            '${friendlyErrorMessage(e)}',
-      );
-    } finally {
-      if (mounted) setState(() => _aksiBerjalan = false);
-    }
-
-    if (!mounted) return;
-    if (hasil.success) {
-      _nop.clear();
-      _snack(hasil.message ?? 'NOP berhasil ditambahkan.');
-    } else {
-      _pesan(
-        'NOP tidak jadi ditambahkan',
-        hasil.message ?? 'Server menolak tanpa keterangan.',
-      );
-    }
-    await _muat();
+      ),
+      failureTitle: 'NOP tidak jadi ditambahkan',
+      networkUncertainMessage:
+          'Koneksi terputus saat menunggu jawaban server, jadi hasilnya belum pasti. '
+          'Periksa dulu daftar anggota di bawah sebelum mencoba lagi.',
+      onSuccess: _nop.clear,
+      successSnackMessage: (res) => res.message ?? 'NOP berhasil ditambahkan.',
+    );
+    if (hasil != null && mounted) await _muat();
   }
 
   /// Ambil berkas daftar NOP lalu buka layar pratinjaunya.
@@ -687,9 +389,11 @@ class _KelolaAnggotaScreenState extends State<KelolaAnggotaScreen> {
     final tahun = _tahunPajak.text.trim();
     final masalahTahun = _masalahTahun(tahun);
     if (masalahTahun != null) {
-      _pesan(
-        'Tahun pajak tidak wajar',
-        '$masalahTahun\n\nBetulkan dulu sebelum memilih berkas — '
+      KolektifActionHelper.showInfoDialog(
+        context,
+        title: 'Tahun pajak tidak wajar',
+        message:
+            '$masalahTahun\n\nBetulkan dulu sebelum memilih berkas — '
             'tahun ini dipakai untuk seluruh NOP di dalam berkas.',
       );
       return;
@@ -703,9 +407,10 @@ class _KelolaAnggotaScreenState extends State<KelolaAnggotaScreen> {
       );
     } on Exception catch (e) {
       if (!mounted) return;
-      _pesan(
-        'Gagal membuka berkas',
-        friendlyErrorMessage(
+      KolektifActionHelper.showInfoDialog(
+        context,
+        title: 'Gagal membuka berkas',
+        message: friendlyErrorMessage(
           e,
           fallback: 'Pemilih berkas tidak bisa dibuka. Silakan coba lagi.',
         ),
@@ -721,9 +426,10 @@ class _KelolaAnggotaScreenState extends State<KelolaAnggotaScreen> {
     } on Exception catch (e) {
       if (!mounted) return;
       setState(() => _aksiBerjalan = false);
-      _pesan(
-        'Gagal membaca berkas',
-        friendlyErrorMessage(
+      KolektifActionHelper.showInfoDialog(
+        context,
+        title: 'Gagal membaca berkas',
+        message: friendlyErrorMessage(
           e,
           fallback: 'Isi "${berkas.first.name}" tidak dapat dibaca.',
         ),
@@ -741,7 +447,7 @@ class _KelolaAnggotaScreenState extends State<KelolaAnggotaScreen> {
           group: widget.group,
           tahunPajak: tahun,
           buku: _buku,
-          namaBuku: _bukuOptions.firstWhere((b) => b.$1 == _buku).$2,
+          namaBuku: BukuOption.labelFor(_buku),
           namaBerkas: berkas.first.name,
           bytes: bytes,
           sudahAda: {
@@ -761,120 +467,61 @@ class _KelolaAnggotaScreenState extends State<KelolaAnggotaScreen> {
         .where((m) => _terpilih.contains(m.kunci))
         .toList();
     if (members.isEmpty) {
-      _pesan('Belum ada yang dipilih', 'Silakan pilih data terlebih dahulu.');
+      KolektifActionHelper.showInfoDialog(
+        context,
+        title: 'Belum ada yang dipilih',
+        message: 'Silakan pilih data terlebih dahulu.',
+      );
       return;
     }
 
-    final lanjut = await _konfirmasi(
-      judul: 'Hapus ${members.length} data terpilih?',
-      isi:
+    final hasil = await KolektifActionHelper.confirmAndExecute(
+      context,
+      confirmTitle: 'Hapus ${members.length} data terpilih?',
+      confirmMessage:
           'NOP berikut akan dikeluarkan dari grup "${widget.group.namaGroup}". '
           'Selama grup masih Draft, NOP ini bisa dimasukkan lagi nanti.\n\n'
           '${members.map((m) => '${m.nop} (${m.tahunPajak})').join('\n')}',
-      labelAksi: 'Hapus',
-      warna: Theme.of(context).colorScheme.error,
+      actionLabel: 'Hapus',
+      actionColor: Theme.of(context).colorScheme.error,
+      onBusyChanged: _setAksiBerjalan,
+      action: () => widget.client.deleteKolektifMembers(members: members),
+      failureTitle: 'Data tidak jadi dihapus',
+      networkUncertainMessage:
+          'Koneksi terputus saat menunggu jawaban server, jadi hasilnya belum pasti. '
+          'Periksa dulu daftar anggota di bawah sebelum mencoba lagi.',
+      successSnackMessage: (_) =>
+          '${members.length} data dikeluarkan dari grup.',
     );
-    if (lanjut != true || !mounted) return;
-
-    setState(() => _aksiBerjalan = true);
-    KolektifActionResult hasil;
-    try {
-      hasil = await widget.client.deleteKolektifMembers(members: members);
-    } catch (e) {
-      hasil = KolektifActionResult(
-        success: false,
-        message:
-            'Koneksi terputus saat menunggu jawaban server, jadi hasilnya belum pasti. '
-            'Periksa dulu daftar anggota di bawah sebelum mencoba lagi.\n\n'
-            '${friendlyErrorMessage(e)}',
-      );
-    } finally {
-      if (mounted) setState(() => _aksiBerjalan = false);
-    }
-
-    if (!mounted) return;
-    if (hasil.success) {
-      _snack('${members.length} data dikeluarkan dari grup.');
-    } else {
-      _pesan(
-        'Data tidak jadi dihapus',
-        hasil.message ?? 'Server menolak tanpa keterangan.',
-      );
-    }
-    await _muat();
+    if (hasil != null && mounted) await _muat();
   }
 
   Future<void> _finalkan() async {
-    final lanjut = await _konfirmasi(
-      judul: 'Finalkan grup ini?',
-      isi:
+    final hasil = await KolektifActionHelper.confirmAndExecute(
+      context,
+      confirmTitle: 'Finalkan grup ini?',
+      confirmMessage:
           'Grup "${widget.group.namaGroup}" akan dikunci dan server akan '
           'menerbitkan kode bayar. Aksi ini tidak dapat dibatalkan.',
-      labelAksi: 'Finalkan',
-      warna: Theme.of(context).colorScheme.primary,
-    );
-    if (lanjut != true || !mounted) return;
-
-    setState(() => _aksiBerjalan = true);
-    KolektifActionResult hasil;
-    try {
-      hasil = await widget.client.finalkanKolektifGroup(
+      actionLabel: 'Finalkan',
+      actionColor: Theme.of(context).colorScheme.primary,
+      onBusyChanged: _setAksiBerjalan,
+      action: () => widget.client.finalkanKolektifGroup(
         groupId: widget.group.id,
-      );
-    } catch (e) {
-      hasil = KolektifActionResult(
-        success: false,
-        message:
-            'Koneksi terputus saat menunggu jawaban server, jadi hasilnya '
-            'belum pasti. Periksa status grup sebelum mencoba lagi.\n\n'
-            '${friendlyErrorMessage(e)}',
-        responsDikenali: false,
-      );
-    } finally {
-      if (mounted) setState(() => _aksiBerjalan = false);
-    }
-
-    if (!mounted) return;
+      ),
+      failureTitle: 'Grup tidak jadi difinalkan',
+      networkUncertainMessage:
+          'Koneksi terputus saat menunggu jawaban server, jadi hasilnya '
+          'belum pasti. Periksa status grup sebelum mencoba lagi.',
+      markUnrecognizedOnError: true,
+    );
+    if (hasil == null || !mounted) return;
     if (!hasil.responsDikenali) {
       setState(() => _finalkanPerluVerifikasi = true);
     }
     if (hasil.success) {
       Navigator.pop(context, true);
-    } else {
-      _pesan(
-        'Grup tidak jadi difinalkan',
-        hasil.message ?? 'Server menolak tanpa keterangan.',
-      );
     }
-  }
-
-  Future<bool?> _konfirmasi({
-    required String judul,
-    required String isi,
-    required String labelAksi,
-    required Color? warna,
-  }) {
-    return showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(judul),
-        content: SingleChildScrollView(child: Text(isi)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Batal'),
-          ),
-          FilledButton(
-            style: warna == null
-                ? null
-                : FilledButton.styleFrom(backgroundColor: warna),
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text(labelAksi),
-          ),
-        ],
-      ),
-    );
   }
 
   Widget _barisTotal(String label, int nilai, {bool tebal = false}) {
@@ -888,26 +535,6 @@ class _KelolaAnggotaScreenState extends State<KelolaAnggotaScreen> {
         children: [
           Text(label, style: gaya),
           Text(formatRupiah(nilai), style: gaya),
-        ],
-      ),
-    );
-  }
-
-  void _snack(String pesan) => ScaffoldMessenger.of(
-    context,
-  ).showSnackBar(SnackBar(content: Text(pesan)));
-
-  void _pesan(String judul, String isi) {
-    showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(judul),
-        content: SingleChildScrollView(child: Text(isi)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Tutup'),
-          ),
         ],
       ),
     );
@@ -1008,15 +635,9 @@ class _KelolaAnggotaScreenState extends State<KelolaAnggotaScreen> {
                         const SizedBox(width: 8),
                         AppStatusBadge(
                           label: widget.group.status.isEmpty
-                              ? 'Draft'
+                              ? widget.group.statusLabel
                               : widget.group.status,
-                          tone: _bisaDiubah
-                              ? AppBadgeTone.warning
-                              : (widget.group.status.toLowerCase().contains(
-                                      'sudah',
-                                    )
-                                    ? AppBadgeTone.success
-                                    : AppBadgeTone.info),
+                          tone: KolektifResultView.toneForGroup(widget.group),
                           compact: true,
                         ),
                       ],
@@ -1095,10 +716,10 @@ class _KelolaAnggotaScreenState extends State<KelolaAnggotaScreen> {
                                     border: OutlineInputBorder(),
                                   ),
                                   items: [
-                                    for (final b in _bukuOptions)
+                                    for (final b in BukuOption.kolektifOptions)
                                       DropdownMenuItem(
-                                        value: b.$1,
-                                        child: Text(b.$2),
+                                        value: b.code,
+                                        child: Text(b.label),
                                       ),
                                   ],
                                   onChanged: (v) =>

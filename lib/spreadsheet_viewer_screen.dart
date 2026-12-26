@@ -1,9 +1,8 @@
 import 'dart:io';
 import 'dart:math';
 
-import 'package:file_picker/file_picker.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'app_security_service.dart';
 import 'blok_catatan_screen.dart';
@@ -14,6 +13,7 @@ import 'incoming_file_service.dart';
 import 'spreadsheet/spreadsheet_parser.dart';
 import 'spreadsheet/spreadsheet_view_widgets.dart';
 import 'user_friendly_error.dart';
+import 'viewers/sandboxed_viewer_state.dart';
 
 // =============================================================================
 // UI SCREEN UTAMA (PEMBACA SPREADSHEET & PRATINJAU DHKP)
@@ -97,17 +97,11 @@ class SpreadsheetViewerScreen extends StatefulWidget {
   /// Membuka dialog pemilih berkas sistem (Excel, CSV, atau DHKP).
   static Future<void> pickAndOpenFile(BuildContext context) async {
     try {
-      AppSecurityService.instance.setTemporaryLockBypass(true);
-      final files = await FilePicker.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['xlsx', 'xls', 'csv', 'dkhp', 'dhkp', 'dat'],
+      final picked = await SafeFilePicker.pickSingleFile(
+        allowedExtensions: const ['xlsx', 'xls', 'csv', 'dkhp', 'dhkp', 'dat'],
       );
-      if (files.isEmpty || files.first.path == null) return;
-
-      final file = File(files.first.path!);
-      if (!context.mounted) return;
-
-      await openFile(context, file, title: files.first.name);
+      if (picked == null || !context.mounted) return;
+      await openFile(context, picked.file, title: picked.name);
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -121,10 +115,6 @@ class SpreadsheetViewerScreen extends StatefulWidget {
           ),
         );
       }
-    } finally {
-      Future.delayed(const Duration(milliseconds: 600), () {
-        AppSecurityService.instance.setTemporaryLockBypass(false);
-      });
     }
   }
 
@@ -133,7 +123,8 @@ class SpreadsheetViewerScreen extends StatefulWidget {
       _SpreadsheetViewerScreenState();
 }
 
-class _SpreadsheetViewerScreenState extends State<SpreadsheetViewerScreen> {
+class _SpreadsheetViewerScreenState
+    extends SandboxedViewerState<SpreadsheetViewerScreen> {
   List<SpreadsheetTable> _tables = [];
   int _activeTableIndex = 0;
   bool _isLoading = true;
@@ -154,26 +145,21 @@ class _SpreadsheetViewerScreenState extends State<SpreadsheetViewerScreen> {
   final ScrollController _verticalController = ScrollController();
 
   @override
-  void initState() {
-    super.initState();
-    AppSecurityService.instance.enterSandboxedViewer();
-    _loadFile();
+  bool get isExternalViewer => widget.isExternal;
+
+  @override
+  void onExitSandboxedViewer() {
+    AppSecurityService.instance.setScreenSecure(false);
   }
 
-  void _handleBack() {
-    AppSecurityService.instance.setScreenSecure(false);
-    AppSecurityService.instance.exitSandboxedViewer();
-    if (widget.isExternal) {
-      SystemNavigator.pop();
-    } else {
-      Navigator.pop(context);
-    }
+  @override
+  void initState() {
+    super.initState();
+    _loadFile();
   }
 
   @override
   void dispose() {
-    AppSecurityService.instance.setScreenSecure(false);
-    AppSecurityService.instance.exitSandboxedViewer();
     _searchController.dispose();
     _horizontalController.dispose();
     _verticalController.dispose();
@@ -200,7 +186,7 @@ class _SpreadsheetViewerScreenState extends State<SpreadsheetViewerScreen> {
 
       if (!mounted) return;
       if (widget.isExternal) {
-        AppSecurityService.instance.enterSandboxedViewer();
+        enterSandboxedViewer();
       }
       setState(() {
         _tables = parsed;
@@ -643,18 +629,13 @@ class _SpreadsheetViewerScreenState extends State<SpreadsheetViewerScreen> {
         ? displayRows.sublist(startIndex, endIndex)
         : <List<String>>[];
 
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, result) {
-        if (didPop) return;
-        _handleBack();
-      },
+    return buildSandboxedPopScope(
       child: Scaffold(
         appBar: AppBar(
           leading: IconButton(
             icon: const Icon(Icons.arrow_back_rounded),
             tooltip: 'Kembali',
-            onPressed: _handleBack,
+            onPressed: handleBackNavigation,
           ),
           title: _isSearchOpen
               ? TextField(

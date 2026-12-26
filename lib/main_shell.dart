@@ -1,20 +1,21 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'app_header.dart';
 import 'blok_catatan_screen.dart';
 import 'blok_data_store.dart';
 import 'check_form_view.dart';
 import 'check_mode.dart';
+import 'cloud_sync/google_account_sync_service.dart';
 import 'desil/desil_view.dart';
 import 'emergency_contact_sheet.dart';
 import 'feature_tour/feature_tour.dart';
 import 'import_view.dart';
 import 'incoming_file_service.dart';
 import 'kendaraan/kendaraan_view.dart';
-import 'cloud_sync/google_account_sync_service.dart';
+import 'lookup/base_lookup_view_state.dart';
 import 'monitoring_hub_screen.dart';
 import 'operator_mode_store.dart';
 import 'petugas_quote_banner.dart';
@@ -53,8 +54,22 @@ class _MainShellState extends State<MainShell> {
   final _headerSettingsKey = GlobalKey(debugLabel: 'tour_header_settings');
   final _dhkpFabKey = GlobalKey(debugLabel: 'tour_dhkp_fab');
   final _emergencyFabKey = GlobalKey(debugLabel: 'tour_emergency_fab');
-  VoidCallback? _showCheckTour;
-  VoidCallback? _showImportTour;
+  LookupTabController? _checkController;
+  LookupTabController? _importController;
+
+  LookupTabController? _controllerFor(_ActiveView view) => switch (view) {
+    _ActiveView.check => _checkController,
+    _ActiveView.import => _importController,
+    _ActiveView.desil => _desilKey.currentState,
+    _ActiveView.kendaraan => _kendaraanKey.currentState,
+  };
+
+  Iterable<LookupTabController> get _registeredControllers sync* {
+    for (final view in _ActiveView.values) {
+      final controller = _controllerFor(view);
+      if (controller != null) yield controller;
+    }
+  }
 
   @override
   void initState() {
@@ -70,18 +85,7 @@ class _MainShellState extends State<MainShell> {
     super.dispose();
   }
 
-  void _triggerActiveTour() {
-    switch (_view) {
-      case _ActiveView.check:
-        _showCheckTour?.call();
-      case _ActiveView.import:
-        _showImportTour?.call();
-      case _ActiveView.desil:
-        _desilKey.currentState?.showTour();
-      case _ActiveView.kendaraan:
-        _kendaraanKey.currentState?.showTour();
-    }
-  }
+  void _triggerActiveTour() => _controllerFor(_view)?.showTour();
 
   Future<void> _runStartupChecks() async {
     final isOperator = await OperatorModeStore.instance.isEnabled();
@@ -98,9 +102,6 @@ class _MainShellState extends State<MainShell> {
     }
   }
 
-  // Muncul sekali, tepat setelah Mode Operator baru diaktifkan lewat 2
-  // saklar tersembunyi di layar Lisensi (lihat license_screen.dart) dan
-  // aplikasi restart sendiri.
   Future<void> _maybeShowOperatorWelcome() async {
     final justEnabled = await OperatorModeStore.instance
         .consumeJustEnabledFlag();
@@ -124,9 +125,6 @@ class _MainShellState extends State<MainShell> {
     );
   }
 
-  // Cek pembaruan otomatis saat aplikasi dibuka (dibatasi sekali per 24 jam
-  // lewat UpdateChecker.checkForUpdateIfDue), tampil sebagai banner yang
-  // tidak mengganggu alur cek PBB kalau tidak ada pembaruan.
   Future<void> _checkForUpdateSilently() async {
     final info = await UpdateChecker.checkForUpdateIfDue();
     if (info == null || !mounted) return;
@@ -185,12 +183,6 @@ class _MainShellState extends State<MainShell> {
     setState(() => _view = _ActiveView.import);
   }
 
-  // Menu "Monitoring" di header — beda dari chip Cek Tagihan/Cek Status
-  // Bayar (yang cuma ganti tampilan inline), ini navigasi ke alur login +
-  // MFA Portal Staf, lalu (kalau berhasil) ke MonitoringHubScreen. Sesi
-  // login disimpan ke berkas (lihat StaffPortalClient), jadi di sini dicek
-  // dulu apakah sesi lama masih aktif — kalau iya langsung ke
-  // MonitoringHubScreen tanpa login ulang.
   Future<void> _openMonitoring() async {
     FeatureTourController.dismissActiveTour();
     final client = StaffPortalClient();
@@ -201,7 +193,7 @@ class _MainShellState extends State<MainShell> {
     );
     final alreadyLoggedIn = await client.hasActiveSession();
     if (!mounted) return;
-    Navigator.pop(context); // tutup dialog loading
+    Navigator.pop(context);
     await Navigator.push(
       context,
       MaterialPageRoute(
@@ -231,8 +223,9 @@ class _MainShellState extends State<MainShell> {
   }
 
   void _clearTransientServiceData() {
-    _desilKey.currentState?.clearSessionData();
-    _kendaraanKey.currentState?.clearSessionData();
+    for (final controller in _registeredControllers) {
+      controller.clearSessionData();
+    }
   }
 
   Future<void> _openBukuCatatan() async {
@@ -264,41 +257,12 @@ class _MainShellState extends State<MainShell> {
   }
 
   void _handleBack() {
-    if (_view == _ActiveView.import) {
-      _backToCheck();
-      return;
-    }
-    if (_view == _ActiveView.desil) {
-      final handled = _desilKey.currentState?.handleBack() ?? false;
-      if (handled) return;
-      _backToCheck();
-      return;
-    }
-    if (_view == _ActiveView.kendaraan) {
-      if (_kendaraanScrollController.hasClients &&
-          _kendaraanScrollController.offset > 20) {
-        _kendaraanScrollController.animateTo(
-          0,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOut,
-        );
-        return;
-      }
-      _backToCheck();
-      return;
-    }
+    final handled = _controllerFor(_view)?.handleBack() ?? false;
+    if (handled) return;
     if (_view == _ActiveView.check) {
-      if (_checkScrollController.hasClients &&
-          _checkScrollController.offset > 20) {
-        _checkScrollController.animateTo(
-          0,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOut,
-        );
-        return;
-      }
       _exitApp();
-      return;
+    } else {
+      _backToCheck();
     }
   }
 
@@ -370,13 +334,14 @@ class _MainShellState extends State<MainShell> {
                             ? _emergencyFabKey
                             : null,
                         isActive: _view == _ActiveView.check,
-                        onRegisterShowTour: (fn) => _showCheckTour = fn,
+                        onRegisterController: (ctrl) => _checkController = ctrl,
                       ),
                       _ImportWithBack(
                         mode: _mode,
                         onBack: _backToCheck,
                         isActive: _view == _ActiveView.import,
-                        onRegisterShowTour: (fn) => _showImportTour = fn,
+                        onRegisterController: (ctrl) =>
+                            _importController = ctrl,
                       ),
                       DesilView(
                         key: _desilKey,
@@ -451,13 +416,13 @@ class _ImportWithBack extends StatelessWidget {
   final CheckMode mode;
   final VoidCallback onBack;
   final bool isActive;
-  final ValueChanged<VoidCallback>? onRegisterShowTour;
+  final ValueChanged<LookupTabController>? onRegisterController;
 
   const _ImportWithBack({
     required this.mode,
     required this.onBack,
     required this.isActive,
-    this.onRegisterShowTour,
+    this.onRegisterController,
   });
 
   @override
@@ -481,7 +446,7 @@ class _ImportWithBack extends StatelessWidget {
             key: ValueKey(mode),
             mode: mode,
             isActive: isActive,
-            onRegisterShowTour: onRegisterShowTour,
+            onRegisterController: onRegisterController,
           ),
         ),
       ],

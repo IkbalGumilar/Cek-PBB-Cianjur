@@ -6,10 +6,11 @@ import 'package:path_provider/path_provider.dart';
 import 'native_file_helper.dart';
 
 /// Pengelola penyimpanan terpadu lintas-platform dengan pola WhatsApp:
-/// 1. Data Privat (Database CSV, Cookie Sesi):
-///    - Android: `/storage/emulated/0/Android/data/id.cianjur.pbb/files/`
+/// 1. Data Privat (Database CSV lokal):
+///    - Android: Internal Application Support Directory (sandbox privat aplikasi)
 ///    - Linux: `~/.local/share/id.cianjur.pbb/`
 ///    - Windows: `%LOCALAPPDATA%\id.cianjur.pbb\`
+///    (Cookie sesi Portal Staf disimpan terenkripsi via `SecureCookieStorage`.)
 /// 2. Media & Dokumen Publik (Foto SPPT, Laporan PDF/Excel, Backup .bak/.dkhp):
 ///    - Android: `/storage/emulated/0/Android/media/id.cianjur.pbb/` (bisa dibuka File Manager biasa)
 ///    - Linux: `~/.local/share/id.cianjur.pbb/`
@@ -54,27 +55,26 @@ class AppStorage {
     Directory dir;
     if (Platform.isAndroid) {
       dir = await getApplicationSupportDirectory();
-      // Migrasi otomatis dari penyimpanan eksternal lama jika ada
+      // Migrasi otomatis dari penyimpanan eksternal lama dan bersihkan sisa plaintext.
       try {
         final ext = await getExternalStorageDirectory();
         if (ext != null && ext.existsSync()) {
           final oldDb = File('${ext.path}/blok_data.csv');
           final newDb = File('${dir.path}/blok_data.csv');
-          if (oldDb.existsSync() && !newDb.existsSync()) {
-            await oldDb.copy(newDb.path);
-          }
-          final oldCookies = Directory('${ext.path}/cookies');
-          final newCookies = Directory('${dir.path}/cookies');
-          if (oldCookies.existsSync() && !newCookies.existsSync()) {
-            await newCookies.create(recursive: true);
-            for (final entity in oldCookies.listSync(recursive: true)) {
-              if (entity is File) {
-                final rel = entity.path.substring(oldCookies.path.length);
-                final dest = File('${newCookies.path}$rel');
-                await dest.parent.create(recursive: true);
-                await entity.copy(dest.path);
-              }
+          if (oldDb.existsSync()) {
+            if (!newDb.existsSync()) {
+              await oldDb.copy(newDb.path);
             }
+            if (newDb.existsSync() &&
+                newDb.lengthSync() >= oldDb.lengthSync()) {
+              await oldDb.delete();
+            }
+          }
+          // Cookie sesi kini dikelola terenkripsi oleh SecureCookieStorage;
+          // hapus sisa direktori cookie plaintext lama dari external storage.
+          final oldCookies = Directory('${ext.path}/cookies');
+          if (oldCookies.existsSync()) {
+            await oldCookies.delete(recursive: true);
           }
         }
       } catch (_) {}

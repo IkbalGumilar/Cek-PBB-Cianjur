@@ -1,9 +1,55 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../staff_portal_client.dart';
-import '../ui/app_design_system.dart';
 import 'monitoring_form_fields.dart';
-import 'monitoring_tab_scaffold.dart';
+import 'monitoring_tab_base.dart';
+
+class _BelumBayarKolektifQuery implements IMonitoringReportQuery {
+  final String tglCutoffBelumBayar;
+  final String tglCutoffKadaluarsa;
+  final String kodeBayarKolektif;
+  final String namaGrup;
+  final String namaKolektor;
+  final String kelurahan;
+  final String kecamatan;
+
+  const _BelumBayarKolektifQuery({
+    required this.tglCutoffBelumBayar,
+    required this.tglCutoffKadaluarsa,
+    required this.kodeBayarKolektif,
+    required this.namaGrup,
+    required this.namaKolektor,
+    required this.kelurahan,
+    required this.kecamatan,
+  });
+
+  @override
+  String? validate() {
+    if (tglCutoffBelumBayar.isEmpty) {
+      return 'Tanggal batas belum bayar wajib diisi.';
+    }
+    if (tglCutoffKadaluarsa.isEmpty) {
+      return 'Tanggal batas kedaluwarsa wajib diisi.';
+    }
+    return null;
+  }
+
+  @override
+  Map<String, String> toExportParams() => {
+    'tgl_pembayaran_1': '',
+    'tgl_pembayaran_2': '',
+    'nama_grup': namaGrup,
+    'nama_kolektor': namaKolektor,
+    'kode_bayar_kolektif': kodeBayarKolektif,
+    'tgl_cutoff_belum_bayar': tglCutoffBelumBayar,
+    'tgl_cutoff_kadaluarsa': tglCutoffKadaluarsa,
+    'st': '2',
+    'kc': kecamatan,
+    'kl': kelurahan,
+    'exp': '',
+    'LBL_KEL': 'Desa/Kelurahan',
+  };
+}
 
 /// Tab "Belum Bayar Kolektif" — replika field-per-field dari tab keenam
 /// Monitoring Wilayah asli.
@@ -15,149 +61,78 @@ class TabBelumBayarKolektif extends StatefulWidget {
   State<TabBelumBayarKolektif> createState() => _TabBelumBayarKolektifState();
 }
 
-class _TabBelumBayarKolektifState extends State<TabBelumBayarKolektif> {
-  final _tglCutoffBelumBayar = TextEditingController(text: todayYmd());
-  final _tglCutoffKadaluarsa = TextEditingController(text: todayYmd());
-  final _kodeBayarKolektif = TextEditingController();
-  final _namaGrup = TextEditingController();
-  final _namaKolektor = TextEditingController();
-  late String _kelurahan = widget.client.activeKelurahanCode;
-  String get _kecamatan => widget.client.activeKecamatanCode;
+class _TabBelumBayarKolektifState
+    extends BaseMonitoringTabState<TabBelumBayarKolektif> {
+  static const _config = MonitoringTabConfig(
+    reportTitle: 'Belum Bayar Kolektif',
+    excelQueueFunctionName: 'loadDataDownloadExcelBelumBayarKolektif',
+    toExcelFunctionName: 'toExcelBelumBayarKolektif',
+    queryName: 'Belum_Bayar_Kolektif',
+    st: 2,
+    isKolektif: true,
+  );
 
-  int get _activeOptionalCount {
-    var count = 0;
-    for (final c in [_kodeBayarKolektif, _namaGrup, _namaKolektor]) {
-      if (c.text.trim().isNotEmpty) count++;
-    }
-    return count;
+  late final TextEditingController _tglCutoffBelumBayar;
+  late final TextEditingController _tglCutoffKadaluarsa;
+  late final TextEditingController _kodeBayarKolektif;
+  late final TextEditingController _namaGrup;
+  late final TextEditingController _namaKolektor;
+
+  @override
+  StaffPortalClient get client => widget.client;
+
+  @override
+  MonitoringTabConfig get tabConfig => _config;
+
+  @override
+  void initControllers() {
+    _tglCutoffBelumBayar = registerController(text: todayYmd());
+    _tglCutoffKadaluarsa = registerController(text: todayYmd());
+    _kodeBayarKolektif = registerController(optional: true);
+    _namaGrup = registerController(optional: true);
+    _namaKolektor = registerController(optional: true);
   }
 
   @override
-  void dispose() {
-    for (final c in [
-      _tglCutoffBelumBayar,
-      _tglCutoffKadaluarsa,
-      _kodeBayarKolektif,
-      _namaGrup,
-      _namaKolektor,
-    ]) {
-      c.dispose();
-    }
-    super.dispose();
-  }
+  _BelumBayarKolektifQuery buildQuery() => _BelumBayarKolektifQuery(
+    tglCutoffBelumBayar: _tglCutoffBelumBayar.text,
+    tglCutoffKadaluarsa: _tglCutoffKadaluarsa.text,
+    kodeBayarKolektif: _kodeBayarKolektif.text.trim(),
+    namaGrup: _namaGrup.text.trim(),
+    namaKolektor: _namaKolektor.text.trim(),
+    kelurahan: kelurahan,
+    kecamatan: kecamatan,
+  );
 
-  Future<MonitoringTableResult?> _fetch() async {
-    if (_tglCutoffBelumBayar.text.isEmpty) {
-      return const MonitoringTableResult(
-        errorMessage: 'Tanggal batas belum bayar wajib diisi.',
-      );
-    }
-    if (_tglCutoffKadaluarsa.text.isEmpty) {
-      return const MonitoringTableResult(
-        errorMessage: 'Tanggal batas kedaluwarsa wajib diisi.',
-      );
-    }
-    return widget.client.fetchBelumBayarKolektif(
-      tglCutoffBelumBayar: _tglCutoffBelumBayar.text,
-      tglCutoffKadaluarsa: _tglCutoffKadaluarsa.text,
-      kodeBayarKolektif: _kodeBayarKolektif.text.trim(),
-      namaGrup: _namaGrup.text.trim(),
-      namaKolektor: _namaKolektor.text.trim(),
-      kelurahan: _kelurahan,
-      kecamatan: _kecamatan,
+  @override
+  Future<MonitoringTableResult?> executeFetch(_BelumBayarKolektifQuery query) {
+    return client.fetchBelumBayarKolektif(
+      tglCutoffBelumBayar: query.tglCutoffBelumBayar,
+      tglCutoffKadaluarsa: query.tglCutoffKadaluarsa,
+      kodeBayarKolektif: query.kodeBayarKolektif,
+      namaGrup: query.namaGrup,
+      namaKolektor: query.namaKolektor,
+      kelurahan: query.kelurahan,
+      kecamatan: query.kecamatan,
     );
-  }
-
-  Map<String, String> _getExportParams() {
-    return {
-      'tgl_pembayaran_1': '',
-      'tgl_pembayaran_2': '',
-      'nama_grup': _namaGrup.text.trim(),
-      'nama_kolektor': _namaKolektor.text.trim(),
-      'kode_bayar_kolektif': _kodeBayarKolektif.text.trim(),
-      'tgl_cutoff_belum_bayar': _tglCutoffBelumBayar.text,
-      'tgl_cutoff_kadaluarsa': _tglCutoffKadaluarsa.text,
-      'st': '2',
-      'kc': _kecamatan,
-      'kl': _kelurahan,
-      'exp': '',
-      'LBL_KEL': 'Desa/Kelurahan',
-    };
   }
 
   @override
-  Widget build(BuildContext context) {
-    return MonitoringTabScaffold(
-      reportTitle: 'Belum Bayar Kolektif',
-      client: widget.client,
-      excelQueueFunctionName: 'loadDataDownloadExcelBelumBayarKolektif',
-      toExcelFunctionName: 'toExcelBelumBayarKolektif',
-      queryName: 'Belum_Bayar_Kolektif',
-      st: 2,
-      isKolektif: true,
-      getExportParams: _getExportParams,
-      onFetch: _fetch,
-      formBuilder: (context, loading) => [
-        const MonitoringSectionTitle('Wilayah Desa / Kelurahan'),
-        DesaKelurahanDropdown(
-          client: widget.client,
-          value: _kelurahan,
-          onChanged: (v) => setState(() => _kelurahan = v),
-        ),
-        const MonitoringSectionTitle('Tanggal Batas'),
-        Row(
-          children: [
-            Expanded(
-              child: MonitoringDateField(
-                label: 'Belum Bayar',
-                controller: _tglCutoffBelumBayar,
-                required: true,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: MonitoringDateField(
-                label: 'Kedaluwarsa',
-                controller: _tglCutoffKadaluarsa,
-                required: true,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        AppCollapsibleFilterSection(
-          title: 'Filter Tambahan (Opsional)',
-          subtitle: 'Kode Bayar Kolektif, Nama Grup, Nama Kolektor',
-          activeFilterCount: _activeOptionalCount,
-          children: [
-            const SizedBox(height: 8),
-            TextField(
-              controller: _kodeBayarKolektif,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(
-                labelText: 'Kode Bayar Kolektif',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _namaGrup,
-              decoration: const InputDecoration(
-                labelText: 'Nama Grup',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _namaKolektor,
-              decoration: const InputDecoration(
-                labelText: 'Nama Kolektor',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
+  List<Widget> buildFormFields(BuildContext context, bool loading) => [
+    MonitoringDateRangeRow(
+      sectionTitle: 'Tanggal Batas',
+      startController: _tglCutoffBelumBayar,
+      endController: _tglCutoffKadaluarsa,
+      startLabel: 'Belum Bayar',
+      endLabel: 'Kedaluwarsa',
+      required: true,
+    ),
+    const SizedBox(height: 12),
+    KolektifOptionalFilterFields(
+      kodeBayarKolektifController: _kodeBayarKolektif,
+      namaGrupController: _namaGrup,
+      namaKolektorController: _namaKolektor,
+      activeFilterCount: activeOptionalCount,
+    ),
+  ];
 }

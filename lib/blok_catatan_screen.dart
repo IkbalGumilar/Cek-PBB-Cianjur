@@ -2,9 +2,9 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'app_security_service.dart';
 import 'batch_check_manager.dart';
@@ -14,20 +14,21 @@ import 'blok_data_store.dart';
 import 'blok_record.dart';
 import 'blok_report_exporter.dart';
 import 'blok_report_pdf.dart';
-import 'dhkp/dhkp_nop_kalkulator_dialog.dart';
-import 'dhkp/dhkp_target_pacing_dialog.dart';
 import 'calculator/pbb_calculator_models.dart';
 import 'check_mode.dart';
+import 'dhkp/blok_catatan_controller.dart';
 import 'dhkp/blok_catatan_dialogs.dart';
 import 'dhkp/blok_catatan_models.dart';
 import 'dhkp/blok_catatan_widgets.dart';
+import 'dhkp/dhkp_nop_kalkulator_dialog.dart';
+import 'dhkp/dhkp_target_pacing_dialog.dart';
 import 'dhkp_grafik_view.dart';
 import 'dkhp_package_helper.dart';
 import 'document_preview_screen.dart';
 import 'download_helper.dart';
 import 'dusun_data.dart';
-import 'file_importer.dart';
 import 'feature_tour/feature_tour.dart';
+import 'file_importer.dart';
 import 'google_drive_picker_dialog.dart';
 import 'image_crop_helper.dart';
 import 'incoming_file_service.dart';
@@ -35,9 +36,7 @@ import 'kolase_foto_screen.dart';
 import 'map/dhkp_map_screen.dart';
 import 'monitoring/staff_dhkp_sync_dialog.dart';
 import 'monitoring/staff_dhkp_sync_service.dart';
-import 'native_file_helper.dart';
 import 'nop_helper.dart';
-import 'operator_mode_store.dart';
 import 'result_screen.dart';
 import 'tax_record.dart';
 import 'ui/app_design_system.dart';
@@ -76,64 +75,13 @@ class BlokCatatanScreen extends StatefulWidget {
 }
 
 class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
-  bool _loading = true;
-  bool _busy = false;
-  bool _isPrinting = false;
-  bool _initialOverlayHandled = false;
-  String _busyMessage = 'Memuat data DHKP...';
-  IconData _busyIcon = Icons.sync_rounded;
-  bool _isOperator = false;
-  List<String> _allBloks = [];
-  List<String> _bloks = [];
-  Set<String> _whitelist = {};
-  String? _selectedBlok;
-  String _selectedTahun = '${DateTime.now().year}';
-  int? _selectedWilayah;
-  Set<DhkpKategoriFilter> _activeKategoris = Set<DhkpKategoriFilter>.from(
-    DhkpKategoriFilter.specificValues,
-  );
-  BlokSortBy _sortBy = BlokSortBy.blokWilayah;
-  List<BlokRecord> _records = [];
-  List<BlokRecord> _rawScopeRecords = [];
-  List<BlokRecord> _rawMultiYearRecords = [];
-  List<BlokRecord> _allScopeRecords = [];
-  List<BlokRecord> _grafikScopeRecords = [];
-  bool _tampilkanGrafik = false;
-
-  bool get _sembunyikanNihil =>
-      !_activeKategoris.contains(DhkpKategoriFilter.nihil);
-
-  bool get _isSemuaKategoriActive =>
-      _activeKategoris.containsAll(DhkpKategoriFilter.specificValues);
-
-  DhkpKategoriFilter? get _kategoriFilter => _isSemuaKategoriActive
-      ? DhkpKategoriFilter.semua
-      : (_activeKategoris.length == 1 ? _activeKategoris.first : null);
-
-  String get _activeKategoriSummaryLabel {
-    if (_isSemuaKategoriActive) return DhkpKategoriFilter.semua.label;
-    if (_activeKategoris.isEmpty) return 'Tidak Ada (0)';
-    final ordered = DhkpKategoriFilter.specificValues
-        .where(_activeKategoris.contains)
-        .map((k) => k.label)
-        .toList();
-    if (ordered.length <= 2) return ordered.join(', ');
-    return '${ordered.length} Kategori';
-  }
-
-  // Paginasi & Optimasi Performa
-  int _rowsPerPage = 50;
-  int _currentPage = 0;
-  String _searchQuery = '';
+  final _controller = BlokCatatanController();
   final _searchController = TextEditingController();
-  Set<String> _cachedPhotoFileNames = {};
-  Directory? _photosDir;
-
-  // Cached summary statistics (dihitung sekali saat _loadRecords untuk 60fps)
-  DhkpSummaryMetrics _summaryMetrics = const DhkpSummaryMetrics();
-
   final _verticalScrollController = ScrollController();
   final _horizontalScrollController = ScrollController();
+
+  bool _isPrinting = false;
+  bool _initialOverlayHandled = false;
 
   final _toggleGrafikButtonKey = GlobalKey(debugLabel: 'tour_dhkp_grafik_btn');
   final _targetPacingTourKey = GlobalKey(debugLabel: 'tour_dhkp_target_pacing');
@@ -142,6 +90,7 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
   final _searchFilterSortKey = GlobalKey(debugLabel: 'tour_dhkp_search_bar');
   final _tableAreaKey = GlobalKey(debugLabel: 'tour_dhkp_table_area');
   final _summaryFooterKey = GlobalKey(debugLabel: 'tour_dhkp_summary_footer');
+
   VoidCallback? _showGrafikTour;
   Future<void> Function()? _printGrafikCallback;
 
@@ -151,13 +100,15 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
     BlokCatatanScreen.isCurrentlyOpen = true;
     BlokCatatanScreen._activeRefreshCallback = _refreshFromExternalUpdate;
     BatchCheckManager.instance.onDataUpdated = BlokCatatanScreen.refreshIfOpen;
+    _controller.addListener(_syncScreenSecurity);
     _load();
   }
 
   @override
   void dispose() {
     BlokCatatanScreen.isCurrentlyOpen = false;
-    if (BlokCatatanScreen._activeRefreshCallback == _refreshFromExternalUpdate) {
+    if (BlokCatatanScreen._activeRefreshCallback ==
+        _refreshFromExternalUpdate) {
       BlokCatatanScreen._activeRefreshCallback = null;
     }
     if (BatchCheckManager.instance.onDataUpdated ==
@@ -166,10 +117,16 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
     }
     FeatureTourController.dismissActiveTour();
     AppSecurityService.instance.setScreenSecure(false);
+    _controller.removeListener(_syncScreenSecurity);
+    _controller.dispose();
     _searchController.dispose();
     _verticalScrollController.dispose();
     _horizontalScrollController.dispose();
     super.dispose();
+  }
+
+  void _syncScreenSecurity() {
+    AppSecurityService.instance.setScreenSecure(_controller.shouldSecureScreen);
   }
 
   void _refreshFromExternalUpdate() {
@@ -177,8 +134,23 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
     unawaited(_load());
   }
 
+  void _showSnackBar(
+    String message, {
+    Color? backgroundColor,
+    SnackBarBehavior? behavior,
+  }) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: backgroundColor,
+        behavior: behavior,
+      ),
+    );
+  }
+
   void _onHelpPressed() {
-    if (_tampilkanGrafik) {
+    if (_controller.tampilkanGrafik) {
       _showGrafikTour?.call();
     } else {
       showTableTour();
@@ -186,7 +158,7 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
   }
 
   void showTableTour() {
-    if (!mounted || _loading) return;
+    if (!mounted || _controller.loading) return;
     FeatureTourController.showTour(
       context: context,
       tourId: 'dhkp_table_view',
@@ -206,17 +178,14 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
       FeatureTourStep(
         targetKey: _toggleGrafikButtonKey,
         title: 'Beralih ke Visual Grafik DHKP',
-        description:
-            'Buka tampilan grafik DHKP berisi Indikator Capaian, ringkasan grafik tren, perbandingan Dusun/Blok, dan lintas tahun.',
-        actionHint:
-            'Tekan ikon ini kembali untuk beralih ke tabel Data DHKP.',
+        description: 'Buka tampilan grafik DHKP berisi Indikator Capaian, ringkasan grafik tren, perbandingan Dusun/Blok, dan lintas tahun.',
+        actionHint: 'Tekan ikon ini kembali untuk beralih ke tabel Data DHKP.',
         icon: Icons.bar_chart_rounded,
       ),
       FeatureTourStep(
         targetKey: _targetPacingTourKey,
         title: 'Target & Laju Penagihan',
-        description:
-            'Pantau target capaian harian/mingguan dan laju penagihan sesuai tanggal jatuh tempo wilayah Anda.',
+        description: 'Pantau target capaian harian/mingguan dan laju penagihan sesuai tanggal jatuh tempo wilayah Anda.',
         icon: Icons.speed_rounded,
       ),
       FeatureTourStep(
@@ -231,15 +200,13 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
       FeatureTourStep(
         targetKey: _filterBlokTahunKey,
         title: 'Filter Dusun, Blok & Tahun Pajak',
-        description:
-            'Pilih Dusun, nomor Blok atau "Semua Blok", serta Tahun Pajak. Filter ini juga berlaku di mode Grafik.',
+        description: 'Pilih Dusun, nomor Blok atau "Semua Blok", serta Tahun Pajak. Filter ini juga berlaku di mode Grafik.',
         icon: Icons.filter_alt_outlined,
       ),
       FeatureTourStep(
         targetKey: _searchFilterSortKey,
         title: 'Cari, Filter Kategori & Urutkan',
-        description:
-            'Cari nama WP, NOP, atau alamat objek; saring kategori bayar, Target Pemda, sembunyikan Rp 0, dan atur urutan data.',
+        description: 'Cari nama WP, NOP, atau alamat objek; saring kategori bayar, Target Pemda, sembunyikan Rp 0, dan atur urutan data.',
         icon: Icons.manage_search_rounded,
       ),
       FeatureTourStep(
@@ -255,70 +222,16 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
       FeatureTourStep(
         targetKey: _summaryFooterKey,
         title: 'Ringkasan Capaian & Target Pemda',
-        description:
-            'Rekap otomatis jumlah & rupiah Sudah Bayar, Belum Bayar, capaian realisasi, serta Target Pemda (>= Rp 2 Juta).',
+        description: 'Rekap otomatis jumlah & rupiah Sudah Bayar, Belum Bayar, capaian realisasi, serta Target Pemda (>= Rp 2 Juta).',
         actionHint: 'Ketuk bagian atas kartu untuk melipat atau membukanya.',
         icon: Icons.summarize_outlined,
       ),
     ];
   }
 
-  /// Menyesuaikan proteksi tangkapan layar (FLAG_SECURE) secara dinamis.
-  /// Aturan:
-  /// - Aktif jika sedang berada di tampilan tabel catatan DHKP DAN terdapat data catatan yang termuat.
-  /// - Nonaktif jika sedang di mode visual grafik (_tampilkanGrafik == true) atau belum ada data DHKP.
-  void _updateScreenSecurity() {
-    final hasData = _records.isNotEmpty || _allScopeRecords.isNotEmpty;
-    final shouldSecure = !_tampilkanGrafik && hasData;
-    AppSecurityService.instance.setScreenSecure(shouldSecure);
-  }
-
   Future<void> _load() async {
-    final isOperator = await OperatorModeStore.instance.isEnabled();
-    final allBloks = await BlokDataStore.instance.blokList();
-
-    if (DusunData.instance.isDusunLocked &&
-        DusunData.instance.lockedDusunNumber != null) {
-      final lockedNum = DusunData.instance.lockedDusunNumber!;
-      final d = dusunByNumber(lockedNum);
-      final whitelist =
-          d?.bloks.toSet() ?? DusunData.instance.scope.allowedBloks.toSet();
-      _isOperator = false;
-      _allBloks = allBloks.where(whitelist.contains).toList();
-      _bloks = _allBloks;
-      _whitelist = whitelist;
-      _selectedWilayah = lockedNum;
-      _selectedBlok = semuaBlokValue;
-      _selectedTahun = '${DateTime.now().year}';
-    } else if (isOperator) {
-      // Operator tidak terikat satu wilayah kerja — default melihat seluruh
-      // wilayah desa (Semua Blok) agar ringkasan desa dan tren terlihat lengkap.
-      _isOperator = true;
-      _allBloks = allBloks;
-      _bloks = allBloks;
-      _whitelist = allBloks.toSet();
-      _selectedWilayah = null;
-      _selectedBlok = semuaBlokValue;
-      _selectedTahun = '${DateTime.now().year}';
-    } else {
-      _isOperator = false;
-      _allBloks = allBloks;
-      _bloks = allBloks;
-      _whitelist = allBloks.toSet();
-      _selectedWilayah = null;
-      _selectedBlok = semuaBlokValue;
-      _selectedTahun = '${DateTime.now().year}';
-    }
-
-    // Pastikan seluruh data catatan blok & STTS selesai dimuat sebelum mematikan animasi loading
-    if (_selectedBlok != null) {
-      await _loadRecords();
-    }
-
+    await _controller.loadInitial();
     if (!mounted) return;
-    setState(() {
-      _loading = false;
-    });
 
     if (!_initialOverlayHandled) {
       _initialOverlayHandled = true;
@@ -347,7 +260,7 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
       }
     }
 
-    if (!_tampilkanGrafik) {
+    if (!_controller.tampilkanGrafik) {
       FeatureTourController.startTourIfNeeded(
         context: context,
         tourId: 'dhkp_table_view',
@@ -356,269 +269,40 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
     }
   }
 
-  /// Khusus Mode Operator — pilih dusun mana yang mau dilihat, lalu daftar
-  /// Blok yang tersedia mengikuti blok-blok dusun itu.
-  void _pilihWilayah(int? wilayah) {
-    if (wilayah == null) {
-      setState(() {
-        _selectedWilayah = null;
-        _whitelist = _allBloks.toSet();
-        _bloks = _allBloks;
-        _selectedBlok = semuaBlokValue;
-      });
-      _loadRecords(
-        setBusy: true,
-        busyMessage: 'Memuat data seluruh wilayah desa...',
-        busyIcon: Icons.map_outlined,
-      );
-      return;
-    }
-    final whitelist = dusunByNumber(wilayah)?.bloks.toSet() ?? {};
-    setState(() {
-      _selectedWilayah = wilayah;
-      _whitelist = whitelist;
-      _bloks = _allBloks.where(whitelist.contains).toList();
-      _selectedBlok = semuaBlokValue;
-    });
-    _loadRecords(
-      setBusy: true,
-      busyMessage: 'Memuat data wilayah Dusun $wilayah...',
-      busyIcon: Icons.map_outlined,
-    );
-  }
-
-  Future<void> _loadRecords({
-    bool setBusy = false,
-    String? busyMessage,
-    IconData? busyIcon,
-    bool refreshPhotos = false,
-  }) async {
-    final blok = _selectedBlok;
-    if (blok == null) return;
-
-    if (setBusy && mounted) {
-      setState(() {
-        _busy = true;
-        _busyMessage = busyMessage ?? 'Memuat Data DHKP...';
-        _busyIcon = busyIcon ?? Icons.sync_rounded;
-      });
-    }
-
-    // Cache direktori & nama file foto di memori agar sel tabel tidak melakukan I/O disk berulang
-    final photosDir = _photosDir ?? await DhkpPackageHelper.photosDirectory();
-    final photoNames = (refreshPhotos || _cachedPhotoFileNames.isEmpty)
-        ? await DhkpPackageHelper.refreshPhotoNamesCache()
-        : _cachedPhotoFileNames;
-
-    final allScope = blok == semuaBlokValue
-        ? await BlokDataStore.instance.byWhitelist(
-            _whitelist,
-            tahun: _selectedTahun,
-            sortBy: _sortBy,
-          )
-        : await BlokDataStore.instance.byBlok(
-            blok,
-            tahun: _selectedTahun,
-            sortBy: _sortBy,
-          );
-
-    final allScopeMultiYear = blok == semuaBlokValue
-        ? await BlokDataStore.instance.byWhitelist(_whitelist, sortBy: _sortBy)
-        : await BlokDataStore.instance.byBlok(blok, sortBy: _sortBy);
-
-    final filteredScope = DhkpSummaryMetrics.filterOutNihil(
-      allScope,
-      excludeNihil: _sembunyikanNihil,
-    );
-    final filteredGrafikScope = DhkpSummaryMetrics.filterOutNihil(
-      allScopeMultiYear,
-      excludeNihil: _sembunyikanNihil,
-    );
-    final metrics = DhkpSummaryMetrics.compute(filteredScope);
-    var records = DhkpSummaryMetrics.filterByKategoris(
-      allScope,
-      _activeKategoris,
-    );
-    records = DhkpSummaryMetrics.filterBySearch(records, _searchQuery);
-
-    if (!mounted) return;
-    setState(() {
-      _photosDir = photosDir;
-      _cachedPhotoFileNames = photoNames;
-      _records = records;
-      _rawScopeRecords = allScope;
-      _rawMultiYearRecords = allScopeMultiYear;
-      _allScopeRecords = filteredScope;
-      _grafikScopeRecords = filteredGrafikScope;
-      _summaryMetrics = metrics;
-
-      final maxPage = _rowsPerPage > 0
-          ? (records.isEmpty ? 0 : ((records.length - 1) ~/ _rowsPerPage))
-          : 0;
-      if (_currentPage > maxPage) {
-        _currentPage = 0;
-      }
-      _busy = false;
-    });
-    _updateScreenSecurity();
-  }
-
-  /// Menyaring langsung dari [_rawScopeRecords] di memori tanpa melakukan I/O disk.
-  void _applyMemoryFilterOnly() {
-    final baseScope = _rawScopeRecords.isNotEmpty
-        ? _rawScopeRecords
-        : _allScopeRecords;
-    final filteredScope = DhkpSummaryMetrics.filterOutNihil(
-      baseScope,
-      excludeNihil: _sembunyikanNihil,
-    );
-    final filteredGrafikScope = _rawMultiYearRecords.isNotEmpty
-        ? DhkpSummaryMetrics.filterOutNihil(
-            _rawMultiYearRecords,
-            excludeNihil: _sembunyikanNihil,
-          )
-        : _grafikScopeRecords;
-    final metrics = DhkpSummaryMetrics.compute(filteredScope);
-    var records = DhkpSummaryMetrics.filterByKategoris(
-      baseScope,
-      _activeKategoris,
-    );
-    records = DhkpSummaryMetrics.filterBySearch(records, _searchQuery);
-    setState(() {
-      _allScopeRecords = filteredScope;
-      _grafikScopeRecords = filteredGrafikScope;
-      _summaryMetrics = metrics;
-      _records = records;
-      _currentPage = 0;
-    });
-  }
-
-  /// Data lingkup saat ini (mengikuti pilihan Blok & Tahun di layar atau blokOverride),
-  /// selalu terurut blok+wilayah menaik — dipakai untuk unduh/bagikan/cetak
-  /// supaya berkasnya tetap baku urutannya apa pun filter urutan tampilan
-  /// yang sedang dipakai di layar.
-  Future<List<BlokRecord>> _scopedRecordsForExport([
-    String? blokOverride,
-    bool? excludeNihilOverride,
-  ]) async {
-    final blok = blokOverride ?? _selectedBlok;
-    final rawRecords = (blok == null || blok == semuaBlokValue)
-        ? (_whitelist.isNotEmpty
-              ? await BlokDataStore.instance.byWhitelist(
-                  _whitelist,
-                  tahun: _selectedTahun,
-                )
-              : await BlokDataStore.instance.forReport(tahun: _selectedTahun))
-        : await BlokDataStore.instance.byBlok(blok, tahun: _selectedTahun);
-
-    final records = DhkpSummaryMetrics.filterOutNihil(
-      rawRecords,
-      excludeNihil: excludeNihilOverride ?? _sembunyikanNihil,
-    );
-    return DhkpSummaryMetrics.filterByKategoris(records, _activeKategoris);
-  }
-
-  void _pilihBlok(String? blok) {
-    if (blok == null) return;
-    setState(() {
-      _selectedBlok = blok;
-      _currentPage = 0;
-    });
-    _loadRecords(
-      setBusy: true,
-      busyMessage: blok == semuaBlokValue
-          ? 'Memuat data semua blok...'
-          : 'Memuat data Blok ${int.tryParse(blok) ?? blok}...',
-      busyIcon: Icons.grid_view_rounded,
-    );
-  }
-
-  void _pilihTahun(String tahun) {
-    setState(() {
-      _selectedTahun = tahun;
-      _currentPage = 0;
-    });
-    _loadRecords(
-      setBusy: true,
-      busyMessage: 'Memuat data tahun pajak $tahun...',
-      busyIcon: Icons.calendar_month_outlined,
-    );
-  }
-
-  void _pilihKategori(
-    DhkpKategoriFilter? kategori, {
-    bool onlyThis = false,
-  }) {
-    if (kategori == null) return;
-    if (onlyThis && kategori != DhkpKategoriFilter.semua) {
-      _activeKategoris = <DhkpKategoriFilter>{kategori};
-    } else if (kategori == DhkpKategoriFilter.semua) {
-      if (_isSemuaKategoriActive) {
-        _activeKategoris = <DhkpKategoriFilter>{};
-      } else {
-        _activeKategoris = Set<DhkpKategoriFilter>.from(
-          DhkpKategoriFilter.specificValues,
-        );
-      }
-    } else {
-      final next = Set<DhkpKategoriFilter>.from(_activeKategoris);
-      if (next.contains(kategori)) {
-        next.remove(kategori);
-      } else {
-        next.add(kategori);
-      }
-      _activeKategoris = next;
-    }
-    _applyMemoryFilterOnly();
-  }
-
-  void _pilihSort(BlokSortBy? sortBy) {
-    if (sortBy == null) return;
-    setState(() {
-      _sortBy = sortBy;
-      _currentPage = 0;
-    });
-    _loadRecords(
-      setBusy: true,
-      busyMessage: 'Mengurutkan data: ${sortBy.label}...',
-      busyIcon: Icons.sort_rounded,
+  void _popWithNavigation(BlokRecord record, CheckMode targetMode) {
+    Navigator.pop(
+      context,
+      BlokNavigationRequest(
+        blok: record.blok,
+        wilayah: record.wilayah,
+        tahun: record.tahunBayar,
+        targetMode: targetMode,
+      ),
     );
   }
 
   Future<void> _editCatatanDialog(BlokRecord record) async {
     final newCatatan = await showEditCatatanDialog(context, record);
-    if (newCatatan != null) {
-      if (mounted) {
-        setState(() {
-          _busy = true;
-          _busyMessage = 'Menyimpan catatan petugas...';
-          _busyIcon = Icons.save_outlined;
-        });
-      }
-      final newRecord = record.copyWith(catatan: newCatatan);
-      await BlokDataStore.instance.upsert(newRecord);
-      await _loadRecords();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Catatan petugas berhasil disimpan.')),
-      );
-    }
+    if (newCatatan == null || !mounted) return;
+    await _controller.upsertAndReload(
+      record.copyWith(catatan: newCatatan),
+      busyMessage: 'Menyimpan catatan petugas...',
+      busyIcon: Icons.save_outlined,
+    );
+    _showSnackBar('Catatan petugas berhasil disimpan.');
   }
 
-  /// Dialog Rincian Objek & Pembayaran sesuai lembaran resmi Bapenda (INFORMASI DATA PEMBAYARAN)
   Future<void> _bukaRincianDialog(BlokRecord record) async {
     await showRincianObjekDialog(
       context,
       record: record,
-      onCekStatusBayar: () => _bukaStatusBayar(record),
-      onCekTagihan: () => _bukaTagihan(record),
+      onCekStatusBayar: () => _popWithNavigation(record, CheckMode.statusBayar),
+      onCekTagihan: () => _popWithNavigation(record, CheckMode.tagihan),
       onEditRincian: () => _editRincianDialog(record),
-      onToggleBermasalah: (current) => _tandaiBermasalahDialog(current),
+      onToggleBermasalah: _tandaiBermasalahDialog,
     );
   }
 
-  /// Menampilkan konfirmasi untuk menandai atau menghapus tanda Bermasalah
-  /// (khusus Target Desa; Target Pemda tidak dapat ditandai Bermasalah).
   Future<BlokRecord?> _tandaiBermasalahDialog(BlokRecord record) async {
     if (record.isTargetPemda) return null;
     final confirmedBermasalah = await showKonfirmasiBermasalahDialog(
@@ -631,23 +315,16 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
         ? 'Bermasalah'
         : (record.hasValidTanggalBayar ? 'Sudah Bayar' : 'Belum Bayar');
     final updatedRecord = record.copyWith(statusBayar: newStatus);
-    await BlokDataStore.instance.upsert(updatedRecord);
-    await _loadRecords();
-    if (!mounted) return updatedRecord;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          confirmedBermasalah
-              ? 'NOP ${record.formattedNop} ditandai sebagai Bermasalah.'
-              : 'Tanda Bermasalah pada NOP ${record.formattedNop} telah dihapus.',
-        ),
-        backgroundColor: confirmedBermasalah ? Colors.red.shade700 : null,
-      ),
+    await _controller.upsertAndReload(updatedRecord);
+    _showSnackBar(
+      confirmedBermasalah
+          ? 'NOP ${record.formattedNop} ditandai sebagai Bermasalah.'
+          : 'Tanda Bermasalah pada NOP ${record.formattedNop} telah dihapus.',
+      backgroundColor: confirmedBermasalah ? Colors.red.shade700 : null,
     );
     return updatedRecord;
   }
 
-  /// Membuka kalkulator terpadu (Denda, Cicilan & Tabungan Warga, AJB)
   Future<void> _bukaKalkulatorNop(
     BlokRecord record, {
     int initialTab = 0,
@@ -656,73 +333,26 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
       context,
       record: record,
       initialTab: initialTab,
-      onCekTagihan: () => _bukaTagihan(record),
+      onCekTagihan: () => _popWithNavigation(record, CheckMode.tagihan),
       onRecordUpdated: (updated) async {
-        await BlokDataStore.instance.upsert(updated);
-        await _loadRecords();
+        await _controller.upsertAndReload(updated);
       },
     );
   }
 
-  /// Dialog Edit Rincian — petugas hanya menyesuaikan Nama Wajib Pajak/Pemilik, Alamat OP, dan Alamat WP
   Future<void> _editRincianDialog(BlokRecord record) async {
     final res = await showEditRincianDialog(context, record);
-    if (res != null) {
-      if (mounted) {
-        setState(() {
-          _busy = true;
-          _busyMessage = 'Menyimpan perubahan nama & alamat...';
-          _busyIcon = Icons.save_outlined;
-        });
-      }
-      final updatedRecord = record.copyWith(
+    if (res == null || !mounted) return;
+    await _controller.upsertAndReload(
+      record.copyWith(
         namaWajibPajak: res.namaWajibPajak,
         alamatObjek: res.alamatObjek,
         alamatWp: res.alamatWp,
-      );
-      await BlokDataStore.instance.upsert(updatedRecord);
-      await _loadRecords();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Nama & alamat berhasil diperbarui.')),
-      );
-    }
-  }
-
-  void _bukaTagihan(BlokRecord record) {
-    Navigator.pop(
-      context,
-      BlokNavigationRequest(
-        blok: record.blok,
-        wilayah: record.wilayah,
-        tahun: record.tahunBayar,
-        targetMode: CheckMode.tagihan,
       ),
+      busyMessage: 'Menyimpan perubahan nama & alamat...',
+      busyIcon: Icons.save_outlined,
     );
-  }
-
-  void _cetakBuktiBayar(BlokRecord record) {
-    Navigator.pop(
-      context,
-      BlokNavigationRequest(
-        blok: record.blok,
-        wilayah: record.wilayah,
-        tahun: record.tahunBayar,
-        targetMode: CheckMode.statusBayar,
-      ),
-    );
-  }
-
-  void _bukaStatusBayar(BlokRecord record) {
-    Navigator.pop(
-      context,
-      BlokNavigationRequest(
-        blok: record.blok,
-        wilayah: record.wilayah,
-        tahun: record.tahunBayar,
-        targetMode: CheckMode.statusBayar,
-      ),
-    );
+    _showSnackBar('Nama & alamat berhasil diperbarui.');
   }
 
   Future<void> _cekStatusBayarMassal() async {
@@ -731,37 +361,19 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
       return;
     }
 
-    final List<String> availableBloks;
-    if (DusunData.instance.isDusunLocked &&
-        DusunData.instance.lockedDusunNumber != null) {
-      final d = dusunByNumber(DusunData.instance.lockedDusunNumber!);
-      final bloks = d?.bloks ?? DusunData.instance.scope.allowedBloks;
-      availableBloks = bloks.where(_allBloks.contains).toList();
-    } else if (_selectedWilayah != null) {
-      final d = dusunByNumber(_selectedWilayah!);
-      final bloks = d?.bloks ?? _bloks;
-      availableBloks = bloks.where(_allBloks.contains).toList();
-    } else {
-      availableBloks = List<String>.from(_allBloks);
-    }
-
-    availableBloks.sort(
-      (a, b) => (int.tryParse(a) ?? 0).compareTo(int.tryParse(b) ?? 0),
-    );
-
+    final availableBloks = _controller.resolveAvailableBloksForBatchCheck();
     if (availableBloks.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Tidak ada data blok yang tersedia untuk wilayah ini.'),
-          backgroundColor: Colors.orange,
-        ),
+      _showSnackBar(
+        'Tidak ada data blok yang tersedia untuk wilayah ini.',
+        backgroundColor: Colors.orange,
       );
       return;
     }
 
     final rawRecords = await BlokDataStore.instance.loadAll();
+    final selectedTahun = _controller.selectedTahun;
     final allRecords = rawRecords
-        .where((r) => r.tahunBayar.isEmpty || r.tahunBayar == _selectedTahun)
+        .where((r) => r.tahunBayar.isEmpty || r.tahunBayar == selectedTahun)
         .toList();
     final Map<String, List<BlokRecord>> recordsByBlok = {};
     for (final r in allRecords) {
@@ -774,7 +386,7 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
     if (!mounted) return;
 
     final isKedusunanScope =
-        DusunData.instance.isDusunLocked || _selectedWilayah != null;
+        DusunData.instance.isDusunLocked || _controller.selectedWilayah != null;
     final downloadSttsOption = ValueNotifier<bool>(false);
     final selectedScopeTitle = ValueNotifier<String?>(null);
     List<BlokRecord>? selectedRecords;
@@ -785,7 +397,7 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
         context,
         availableBloks: availableBloks,
         recordsByBlok: recordsByBlok,
-        selectedWilayah: _selectedWilayah,
+        selectedWilayah: _controller.selectedWilayah,
         allowAllBlocks: isKedusunanScope,
         downloadSttsOption: downloadSttsOption,
         selectedScopeTitleOut: selectedScopeTitle,
@@ -812,55 +424,13 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
       cleanBlok = blokStr.replaceAll(RegExp(r'[^0-9]'), '');
     }
     if (downloadStts) {
-      final pickedPath = await FilePicker.getDirectoryPath(
-        dialogTitle: 'Pilih Folder Penyimpanan Berkas STTS',
+      targetSttsDir = await _prepareSttsTargetDirectory(
+        isMultiBlok: isMultiBlok,
+        scopeTitle: scopeTitle,
+        cleanBlok: cleanBlok,
+        firstRecordNop: selectedRecords.first.nop,
       );
-      if (pickedPath == null) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Pengecekan massal dibatalkan karena folder penyimpanan STTS tidak dipilih.',
-              ),
-            ),
-          );
-        }
-        return;
-      }
-
-      final now = DateTime.now();
-      const namaHariList = [
-        'Senin',
-        'Selasa',
-        'Rabu',
-        'Kamis',
-        'Jumat',
-        'Sabtu',
-        'Minggu',
-      ];
-      final namaHari = namaHariList[now.weekday - 1];
-      final tgl = now.day.toString().padLeft(2, '0');
-      final bln = now.month.toString().padLeft(2, '0');
-      final thn = now.year.toString();
-      final String folderLabel;
-      if (isMultiBlok) {
-        final safeScope = (scopeTitle ?? 'Seluruh_Blok')
-            .replaceAll(RegExp(r'[^a-zA-Z0-9_\- ]+'), ' ')
-            .replaceAll(RegExp(r'\s+'), ' ')
-            .trim();
-        folderLabel = safeScope.isNotEmpty ? safeScope : 'Seluruh Blok';
-      } else {
-        final blokFormatted = (cleanBlok != null && cleanBlok.isNotEmpty)
-            ? cleanBlok.padLeft(3, '0')
-            : nopBlok(selectedRecords.first.nop);
-        folderLabel = 'Blok $blokFormatted';
-      }
-      final folderName = 'STTS $folderLabel - $namaHari, $tgl-$bln-$thn';
-
-      targetSttsDir = Directory('$pickedPath/$folderName');
-      if (!await targetSttsDir.exists()) {
-        await targetSttsDir.create(recursive: true);
-      }
+      if (targetSttsDir == null) return;
     }
 
     // Status awal dikosongkan ('') agar sebelum diperiksa ke server, baris
@@ -876,7 +446,6 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
           ),
         )
         .toList();
-    final tahun = _selectedTahun;
 
     if (!mounted) return;
     await Navigator.push(
@@ -885,7 +454,7 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
         settings: const RouteSettings(name: BatchCheckScreen.routeName),
         builder: (_) => BatchCheckScreen(
           records: taxRecords,
-          tahun: tahun,
+          tahun: selectedTahun,
           downloadStts: downloadStts,
           sttsTargetDirectory: targetSttsDir,
           sttsBlokNumber: cleanBlok,
@@ -896,43 +465,83 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
 
     if (!mounted) return;
     if (BatchCheckManager.instance.isActiveSession) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Pengecekan massal tetap berjalan di latar belakang. Ketuk gelembung atau notifikasi untuk membuka kembali.',
-          ),
-          backgroundColor: Color(0xFF1565C0),
-        ),
+      _showSnackBar(
+        'Pengecekan massal tetap berjalan di latar belakang. Ketuk gelembung atau notifikasi untuk membuka kembali.',
+        backgroundColor: const Color(0xFF1565C0),
       );
       return;
     }
 
-    await _loadRecords(
+    await _controller.loadRecords(
       setBusy: true,
       busyMessage: 'Memperbarui status bayar dari hasil pengecekan...',
       busyIcon: Icons.fact_check_outlined,
     );
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(
-          'Pengecekan selesai. Data DHKP telah otomatis diperbarui.',
-        ),
-        backgroundColor: Colors.teal,
-      ),
+    _showSnackBar(
+      'Pengecekan selesai. Data DHKP telah otomatis diperbarui.',
+      backgroundColor: Colors.teal,
     );
   }
 
-  /// Membuat berkas laporan (.dat) berisi rincian seluruh objek DHKP, status pembayaran, catatan, dan foto dokumentasi
+  Future<Directory?> _prepareSttsTargetDirectory({
+    required bool isMultiBlok,
+    required String? scopeTitle,
+    required String? cleanBlok,
+    required String firstRecordNop,
+  }) async {
+    final pickedPath = await FilePicker.getDirectoryPath(
+      dialogTitle: 'Pilih Folder Penyimpanan Berkas STTS',
+    );
+    if (pickedPath == null) {
+      _showSnackBar(
+        'Pengecekan massal dibatalkan karena folder penyimpanan STTS tidak dipilih.',
+      );
+      return null;
+    }
+
+    final now = DateTime.now();
+    const namaHariList = [
+      'Senin',
+      'Selasa',
+      'Rabu',
+      'Kamis',
+      'Jumat',
+      'Sabtu',
+      'Minggu',
+    ];
+    final namaHari = namaHariList[now.weekday - 1];
+    final tgl = now.day.toString().padLeft(2, '0');
+    final bln = now.month.toString().padLeft(2, '0');
+    final thn = now.year.toString();
+
+    final String folderLabel;
+    if (isMultiBlok) {
+      final safeScope = (scopeTitle ?? 'Seluruh_Blok')
+          .replaceAll(RegExp(r'[^a-zA-Z0-9_\- ]+'), ' ')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      folderLabel = safeScope.isNotEmpty ? safeScope : 'Seluruh Blok';
+    } else {
+      final blokFormatted = (cleanBlok != null && cleanBlok.isNotEmpty)
+          ? cleanBlok.padLeft(3, '0')
+          : nopBlok(firstRecordNop);
+      folderLabel = 'Blok $blokFormatted';
+    }
+
+    final folderName = 'STTS $folderLabel - $namaHari, $tgl-$bln-$thn';
+    final targetDir = Directory('$pickedPath/$folderName');
+    if (!await targetDir.exists()) {
+      await targetDir.create(recursive: true);
+    }
+    return targetDir;
+  }
+
   Future<void> _buatLaporanDatDialog() async {
     final targetRecords = await BlokDataStore.instance.loadAll();
     if (targetRecords.isEmpty) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Belum ada data DHKP untuk dilaporkan.'),
-          backgroundColor: Colors.amber,
-        ),
+      _showSnackBar(
+        'Belum ada data DHKP untuk dilaporkan.',
+        backgroundColor: Colors.amber,
       );
       return;
     }
@@ -942,15 +551,14 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
       context,
       targetRecords.length,
     );
-
     if (!konfirmasi || !mounted) return;
 
-    setState(() {
-      _busy = true;
-      _busyMessage =
-          'Menyusun & mengemas berkas laporan .dat (${targetRecords.length} data)...';
-      _busyIcon = Icons.download_rounded;
-    });
+    _controller.setBusy(
+      true,
+      message:
+          'Menyusun & mengemas berkas laporan .dat (${targetRecords.length} data)...',
+      icon: Icons.download_rounded,
+    );
 
     try {
       final now = DateTime.now();
@@ -975,29 +583,19 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
         if (await tmp.exists()) await tmp.delete();
       } catch (_) {}
 
-      if (!mounted || location == null) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Laporan .dat tersimpan: ${friendlyFileName(location)} (${targetRecords.length} objek PBB)',
-          ),
+      if (location != null) {
+        _showSnackBar(
+          'Laporan .dat tersimpan: ${friendlyFileName(location)} (${targetRecords.length} objek PBB)',
           backgroundColor: Colors.teal,
-        ),
-      );
+        );
+      }
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Gagal membuat berkas laporan: ${friendlyErrorMessage(e)}',
-          ),
-          backgroundColor: Colors.red,
-        ),
+      _showSnackBar(
+        'Gagal membuat berkas laporan: ${friendlyErrorMessage(e)}',
+        backgroundColor: Colors.red,
       );
     } finally {
-      if (mounted) {
-        setState(() => _busy = false);
-      }
+      _controller.setBusy(false);
     }
   }
 
@@ -1005,76 +603,41 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
     final action = await showUploadDataSourceDialog(context);
     if (action == null || !mounted) return;
 
-    if (action == 'file') {
-      try {
+    final isGoogleDrive = action == 'google_drive';
+    try {
+      final String? path;
+      if (isGoogleDrive) {
+        path = await showGoogleDrivePickerDialog(context);
+      } else {
         final files = await FilePicker.pickFiles(type: FileType.any);
-        if (files.isEmpty || files.first.path == null) {
-          return;
-        }
+        if (files.isEmpty || files.first.path == null) return;
         if (!GoogleDriveService.isSupportedDkhpFileName(files.first.name)) {
-          if (!mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Format berkas belum didukung. Silakan pilih berkas data DHKP, Excel, atau Laporan (.dat).',
-              ),
-            ),
+          _showSnackBar(
+            'Format berkas belum didukung. Silakan pilih berkas data DHKP, Excel, atau Laporan (.dat).',
           );
           return;
         }
-        await _importDkhpFromPath(
-          files.first.path!,
-          sourceLabel: 'berkas lokal',
-        );
-      } on DhkpBackupValidationException catch (e) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.message), backgroundColor: Colors.red),
-        );
-      } catch (e) {
-        if (!mounted) return;
-        final isMismatch = e.toString().contains('Data tidak sesuai');
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              isMismatch
-                  ? 'Data tidak sesuai'
-                  : 'Gagal membaca berkas: ${friendlyErrorMessage(e)}',
-            ),
-            backgroundColor: Colors.red,
-          ),
-        );
+        path = files.first.path;
       }
-      return;
-    }
 
-    if (action == 'google_drive') {
-      try {
-        final filePath = await showGoogleDrivePickerDialog(context);
-        if (filePath == null) {
-          return;
-        }
-        await _importDkhpFromPath(filePath, sourceLabel: 'Google Drive');
-      } on DhkpBackupValidationException catch (e) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.message), backgroundColor: Colors.red),
-        );
-      } catch (e) {
-        if (!mounted) return;
-        final isMismatch = e.toString().contains('Data tidak sesuai');
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              isMismatch
-                  ? 'Data tidak sesuai'
-                  : 'Gagal membaca berkas Google Drive: ${friendlyErrorMessage(e)}',
-            ),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
-      return;
+      if (path == null || !mounted) return;
+      await _importDkhpFromPath(
+        path,
+        sourceLabel: isGoogleDrive ? 'Google Drive' : 'berkas lokal',
+      );
+    } on DhkpBackupValidationException catch (e) {
+      _showSnackBar(e.message, backgroundColor: Colors.red);
+    } catch (e) {
+      final isMismatch = e.toString().contains('Data tidak sesuai');
+      final errorPrefix = isGoogleDrive
+          ? 'Gagal membaca berkas Google Drive'
+          : 'Gagal membaca berkas';
+      _showSnackBar(
+        isMismatch
+            ? 'Data tidak sesuai'
+            : '$errorPrefix: ${friendlyErrorMessage(e)}',
+        backgroundColor: Colors.red,
+      );
     }
   }
 
@@ -1083,13 +646,11 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
     required String sourceLabel,
     String? password,
   }) async {
-    if (mounted) {
-      setState(() {
-        _busy = true;
-        _busyMessage = 'Mengekstrak & memuat berkas DHKP ($sourceLabel)...';
-        _busyIcon = Icons.upload_file_rounded;
-      });
-    }
+    _controller.setBusy(
+      true,
+      message: 'Mengekstrak & memuat berkas DHKP ($sourceLabel)...',
+      icon: Icons.upload_file_rounded,
+    );
     try {
       if (DhkpPackageHelper.isDkhpArchivePath(path)) {
         final plan = await DhkpPackageHelper.inspectInstallPlan(
@@ -1097,9 +658,7 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
           password: password,
         );
         if (plan.willOverwriteSameYear) {
-          if (mounted) {
-            setState(() => _busy = false);
-          }
+          _controller.setBusy(false);
           if (!mounted) return;
           final fileName = path.split(RegExp(r'[\\/]')).last;
           final ok = await confirmDhkpInstallPlanIfNeeded(
@@ -1108,29 +667,24 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
             fileName: fileName,
           );
           if (!ok || !mounted) return;
-          setState(() {
-            _busy = true;
-            _busyMessage = 'Memasang & menimpa data DHKP ($sourceLabel)...';
-            _busyIcon = Icons.upload_file_rounded;
-          });
+          _controller.setBusy(
+            true,
+            message: 'Memasang & menimpa data DHKP ($sourceLabel)...',
+            icon: Icons.upload_file_rounded,
+          );
         }
         final newRecords = await DhkpPackageHelper.unpackDkhp(
           path,
           password: password,
         );
         await _load();
-        if (!mounted) return;
         final isDat = path.toLowerCase().endsWith('.dat');
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              buildDhkpInstallSuccessMessage(
-                plan: plan,
-                recordCount: newRecords.length,
-                isDat: isDat,
-                sourceLabel: sourceLabel,
-              ),
-            ),
+        _showSnackBar(
+          buildDhkpInstallSuccessMessage(
+            plan: plan,
+            recordCount: newRecords.length,
+            isDat: isDat,
+            sourceLabel: sourceLabel,
           ),
         );
         return;
@@ -1142,25 +696,15 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
       if (importedBlokRecords.isNotEmpty) {
         await BlokDataStore.instance.upsertAll(importedBlokRecords);
         await _load();
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              '${importedBlokRecords.length} data DHKP lengkap berhasil diimpor ($sourceLabel).',
-            ),
-          ),
+        _showSnackBar(
+          '${importedBlokRecords.length} data DHKP lengkap berhasil diimpor ($sourceLabel).',
         );
         return;
       }
 
       final taxRecords = await FileImporter.importFrom(path);
       if (taxRecords.isEmpty) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Tidak ditemukan NOP yang valid di file ini.'),
-          ),
-        );
+        _showSnackBar('Tidak ditemukan NOP yang valid di file ini.');
         return;
       }
 
@@ -1182,18 +726,11 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
       );
       await BlokDataStore.instance.upsertAll(newRecords);
       await _load();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            '${newRecords.length} data DHKP berhasil diunggah ($sourceLabel).',
-          ),
-        ),
+      _showSnackBar(
+        '${newRecords.length} data DHKP berhasil diunggah ($sourceLabel).',
       );
     } on DkhpPasswordException {
-      if (mounted) {
-        setState(() => _busy = false);
-      }
+      _controller.setBusy(false);
       if (!mounted) return;
       final enteredPassword = await IncomingFileService.promptBackupPassword(
         context,
@@ -1206,31 +743,20 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
         );
       }
     } on DhkpBackupValidationException catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.message), backgroundColor: Colors.red),
-      );
+      _showSnackBar(e.message, backgroundColor: Colors.red);
     } catch (e) {
-      if (!mounted) return;
       final isMismatch = e.toString().contains('Data tidak sesuai');
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            isMismatch
-                ? 'Data tidak sesuai'
-                : 'Gagal memuat berkas: ${friendlyErrorMessage(e)}',
-          ),
-          backgroundColor: Colors.red,
-        ),
+      _showSnackBar(
+        isMismatch
+            ? 'Data tidak sesuai'
+            : 'Gagal memuat berkas: ${friendlyErrorMessage(e)}',
+        backgroundColor: Colors.red,
       );
     } finally {
-      if (mounted) {
-        setState(() => _busy = false);
-      }
+      _controller.setBusy(false);
     }
   }
 
-  /// Pop-up preview foto ala profil WhatsApp (bisa di-zoom/pan, ganti/upload foto baru, atau hapus)
   Future<void> _bukaWhatsAppPreview(BlokRecord record) async {
     final photoFile = await DhkpPackageHelper.findPhotoForNop(
       record.nop,
@@ -1247,7 +773,12 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
     );
   }
 
-  /// Memilih foto dari Kamera, Galeri, atau File Picker lalu menyimpannya secara lokal
+  Future<Uint8List?> _pickImageBytesFromFilePicker() async {
+    final res = await FilePicker.pickFiles(type: FileType.image);
+    if (res.isEmpty || res.first.path == null) return null;
+    return File(res.first.path!).readAsBytes();
+  }
+
   Future<File?> _pilihDanSimpanFoto(BlokRecord record) async {
     final String? method;
     if (!isMobilePlatform) {
@@ -1294,7 +825,6 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
     if (method == null) return null;
 
     Uint8List? imageBytes;
-
     try {
       if (method == 'camera' || method == 'gallery') {
         try {
@@ -1312,44 +842,26 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
             imageBytes = await picked.readAsBytes();
           }
         } catch (_) {
-          final res = await FilePicker.pickFiles(type: FileType.image);
-          if (res.isNotEmpty && res.first.path != null) {
-            final f = File(res.first.path!);
-            imageBytes = await f.readAsBytes();
-          }
+          imageBytes = await _pickImageBytesFromFilePicker();
         }
       } else if (method == 'file') {
-        final res = await FilePicker.pickFiles(type: FileType.image);
-        if (res.isNotEmpty && res.first.path != null) {
-          final f = File(res.first.path!);
-          imageBytes = await f.readAsBytes();
-        }
+        imageBytes = await _pickImageBytesFromFilePicker();
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Gagal memilih gambar: ${friendlyErrorMessage(e)}'),
-          ),
-        );
-      }
+      _showSnackBar('Gagal memilih gambar: ${friendlyErrorMessage(e)}');
       return null;
     }
 
     if (imageBytes == null) return null;
 
-    if (mounted) {
-      setState(() {
-        _busy = true;
-        _busyMessage = 'Memotong & menyimpan gambar dokumentasi...';
-        _busyIcon = Icons.crop_square_rounded;
-      });
-    }
+    _controller.setBusy(
+      true,
+      message: 'Memotong & menyimpan gambar dokumentasi...',
+      icon: Icons.crop_square_rounded,
+    );
 
     try {
-      // Potong otomatis dimensi gambar menjadi rasio 1:1 (persegi) agar rapi
       final squareBytes = ImageCropHelper.cropToSquare(imageBytes);
-
       final photosDir = await DhkpPackageHelper.photosDirectory();
       final cleanNop = record.nop.replaceAll(RegExp(r'[^0-9]'), '');
       final fileName = '$cleanNop.jpg';
@@ -1357,34 +869,26 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
       await targetFile.writeAsBytes(squareBytes);
       await FileImage(targetFile).evict();
 
-      final updatedRecord = record.copyWith(namaFoto: fileName);
-      await BlokDataStore.instance.upsert(updatedRecord);
-      await _loadRecords();
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Foto berhasil disimpan.'),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-      }
+      await _controller.upsertAndReload(
+        record.copyWith(namaFoto: fileName),
+        refreshPhotos: true,
+      );
+      _showSnackBar(
+        'Foto berhasil disimpan.',
+        behavior: SnackBarBehavior.floating,
+      );
       return targetFile;
     } finally {
-      if (mounted) {
-        setState(() => _busy = false);
-      }
+      _controller.setBusy(false);
     }
   }
 
   Future<void> _hapusFoto(BlokRecord record) async {
-    if (mounted) {
-      setState(() {
-        _busy = true;
-        _busyMessage = 'Menghapus gambar dokumentasi...';
-        _busyIcon = Icons.delete_outline_rounded;
-      });
-    }
+    _controller.setBusy(
+      true,
+      message: 'Menghapus gambar dokumentasi...',
+      icon: Icons.delete_outline_rounded,
+    );
     try {
       final photo = await DhkpPackageHelper.findPhotoForNop(
         record.nop,
@@ -1396,62 +900,14 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
           await photo.delete();
         } catch (_) {}
       }
-      final updated = record.copyWith(namaFoto: '');
-      await BlokDataStore.instance.upsert(updated);
-      await _loadRecords();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Foto telah dihapus.'),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _busy = false);
-      }
-    }
-  }
-
-  Widget _buildGambarCell(BlokRecord r) {
-    File? photo;
-    final dir = _photosDir;
-    if (dir != null && _cachedPhotoFileNames.isNotEmpty) {
-      photo = DhkpPackageHelper.findPhotoForNopSync(
-        r.nop,
-        customFileName: r.namaFoto,
-        photosDir: dir,
-        cachedNames: _cachedPhotoFileNames,
+      await _controller.upsertAndReload(
+        record.copyWith(namaFoto: ''),
+        refreshPhotos: true,
       );
+      _showSnackBar('Foto telah dihapus.', behavior: SnackBarBehavior.floating);
+    } finally {
+      _controller.setBusy(false);
     }
-    final hasPhoto = photo != null;
-    return InkWell(
-      onTap: () => _bukaWhatsAppPreview(r),
-      borderRadius: BorderRadius.circular(20),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        child: Tooltip(
-          message: hasPhoto
-              ? 'Klik untuk perbesar / ganti foto'
-              : 'Klik untuk unggah foto',
-          child: CircleAvatar(
-            radius: 18,
-            backgroundColor: hasPhoto
-                ? Colors.teal.shade100
-                : Colors.grey.shade200,
-            backgroundImage: hasPhoto ? FileImage(photo) : null,
-            child: hasPhoto
-                ? null
-                : Icon(
-                    Icons.add_a_photo_outlined,
-                    size: 16,
-                    color: Colors.grey.shade600,
-                  ),
-          ),
-        ),
-      ),
-    );
   }
 
   Future<OpsiEksporResult?> _pilihOpsiEkspor({
@@ -1462,55 +918,54 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
   }) {
     return showPilihOpsiEksporDialog(
       context,
-      bloks: _bloks,
-      selectedBlok: _selectedBlok,
+      bloks: _controller.bloks,
+      selectedBlok: _controller.selectedBlok,
       title: title,
       actionButtonLabel: actionButtonLabel,
       actionIcon: actionIcon,
       fixedPdf: fixedPdf,
-      initialSertakanNihil: !_sembunyikanNihil,
+      initialSertakanNihil: !_controller.sembunyikanNihil,
     );
   }
 
-  Future<void> _unduhLaporan() async {
+  /// Alur tunggal ekspor laporan DHKP (Unduh / Bagikan) berbasis
+  /// strategi pengiriman polimorfik [DhkpReportDeliveryStrategy].
+  Future<void> _executeReportExport(DhkpReportDeliveryStrategy strategy) async {
     final opsi = await _pilihOpsiEkspor(
-      title: 'Unduh Laporan DHKP',
-      actionButtonLabel: 'Unduh Berkas',
-      actionIcon: Icons.download_rounded,
+      title: strategy.dialogTitle,
+      actionButtonLabel: strategy.actionButtonLabel,
+      actionIcon: strategy.actionIcon,
     );
     if (opsi == null || !mounted) return;
 
-    setState(() {
-      _busy = true;
-      _busyMessage = 'Menyusun berkas ${opsi.format.label}...';
-      _busyIcon = Icons.download_rounded;
-    });
+    _controller.setBusy(
+      true,
+      message: strategy.buildBusyMessage(opsi.format),
+      icon: strategy.actionIcon,
+    );
     try {
-      final records = await _scopedRecordsForExport(
-        opsi.blok,
-        !opsi.sertakanNihil,
+      final records = await _controller.loadScopedRecordsForExport(
+        blokOverride: opsi.blok,
+        excludeNihilOverride: !opsi.sertakanNihil,
       );
       if (records.isEmpty) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Belum ada data untuk diunduh.')),
-        );
+        _showSnackBar(strategy.emptyDataMessage);
         return;
       }
+
       final blokTitle = opsi.blok == semuaBlokValue
           ? 'Semua Blok'
           : 'Blok ${opsi.blok}';
       final bytes = await BlokReportExporter.build(
         opsi.format,
         records,
-        tahun: _selectedTahun,
+        tahun: _controller.selectedTahun,
         blokTitle: blokTitle,
-        kategoriFilter: _kategoriFilter,
+        kategoriFilter: _controller.kategoriFilter,
         onProgress: (current, total) async {
-          if (!mounted) return;
-          setState(() {
-            _busyMessage = 'Menyusun halaman $current dari $total...';
-          });
+          _controller.setBusyMessage(
+            'Menyusun halaman $current dari $total...',
+          );
         },
       );
       final prefix = opsi.blok == semuaBlokValue
@@ -1518,101 +973,24 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
           : 'laporan_blok_${opsi.blok.toLowerCase().replaceAll(' ', '_')}';
       final fileName = BlokReportExporter.fileName(
         opsi.format,
-        tahun: _selectedTahun,
+        tahun: _controller.selectedTahun,
         prefix: prefix,
-        kategoriFilter: _kategoriFilter,
+        kategoriFilter: _controller.kategoriFilter,
       );
-      final location = await DownloadHelper.saveBytes(bytes, fileName);
-      if (!mounted || location == null) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Laporan tersimpan: ${friendlyFileName(location)}'),
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Gagal membuat laporan: ${friendlyErrorMessage(e)}'),
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
 
-  Future<void> _bagikanLaporan() async {
-    final opsi = await _pilihOpsiEkspor(
-      title: 'Bagikan Laporan DHKP',
-      actionButtonLabel: 'Bagikan Berkas',
-      actionIcon: Icons.share_rounded,
-    );
-    if (opsi == null || !mounted) return;
-
-    setState(() {
-      _busy = true;
-      _busyMessage =
-          'Menyiapkan berkas ${opsi.format.label} untuk dibagikan...';
-      _busyIcon = Icons.share_rounded;
-    });
-    try {
-      final records = await _scopedRecordsForExport(
-        opsi.blok,
-        !opsi.sertakanNihil,
-      );
-      if (records.isEmpty) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Belum ada data untuk dibagikan.')),
-        );
-        return;
+      final deliveryMessage = await strategy.deliver(bytes, fileName);
+      if (deliveryMessage != null) {
+        _showSnackBar(deliveryMessage);
       }
-      final blokTitle = opsi.blok == semuaBlokValue
-          ? 'Semua Blok'
-          : 'Blok ${opsi.blok}';
-      final bytes = await BlokReportExporter.build(
-        opsi.format,
-        records,
-        tahun: _selectedTahun,
-        blokTitle: blokTitle,
-        kategoriFilter: _kategoriFilter,
-        onProgress: (current, total) async {
-          if (!mounted) return;
-          setState(() {
-            _busyMessage = 'Menyusun halaman $current dari $total...';
-          });
-        },
-      );
-      final prefix = opsi.blok == semuaBlokValue
-          ? 'laporan_data_blok'
-          : 'laporan_blok_${opsi.blok.toLowerCase().replaceAll(' ', '_')}';
-      final fileName = BlokReportExporter.fileName(
-        opsi.format,
-        tahun: _selectedTahun,
-        prefix: prefix,
-        kategoriFilter: _kategoriFilter,
-      );
-      await NativeFileHelper.shareBytes(
-        bytes: bytes,
-        fileName: fileName,
-        mimeType: DownloadHelper.mimeTypeFor(fileName),
-      );
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Gagal membagikan laporan: ${friendlyErrorMessage(e)}',
-          ),
-        ),
-      );
+      _showSnackBar('${strategy.errorPrefix}: ${friendlyErrorMessage(e)}');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      _controller.setBusy(false);
     }
   }
 
   Future<void> _cetakDariMenu() async {
-    if (_tampilkanGrafik && _printGrafikCallback != null) {
+    if (_controller.tampilkanGrafik && _printGrafikCallback != null) {
       final pilihan = await showDialog<String>(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -1691,8 +1069,7 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
         cancelToken: cancelToken,
         title: 'Menyiapkan Cetakan DHKP',
         initialMessage: initialMessage,
-        subtitle:
-            'Data DHKP berukuran besar memerlukan waktu. Tekan Batal Cetak jika ingin membatalkan proses cetak.',
+        subtitle: 'Data DHKP berukuran besar memerlukan waktu. Tekan Batal Cetak jika ingin membatalkan proses cetak.',
         task: (reportProgress) async {
           final records = await loadRecords();
           if (cancelToken.isCancelled) {
@@ -1705,9 +1082,9 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
           return BlokReportExporter.build(
             BlokExportFormat.pdf,
             records,
-            tahun: _selectedTahun,
+            tahun: _controller.selectedTahun,
             blokTitle: blokTitle,
-            kategoriFilter: _kategoriFilter,
+            kategoriFilter: _controller.kategoriFilter,
             cancelToken: cancelToken,
             onProgress: (current, total) async {
               reportProgress(current, total);
@@ -1721,34 +1098,25 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
         return;
       }
       if (bytes == null || cancelToken.isCancelled) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Proses cetak DHKP dibatalkan.')),
-        );
+        _showSnackBar('Proses cetak DHKP dibatalkan.');
         return;
       }
       final fileName =
-          '${buildReportJudul(blokTitle: blokTitle, kategoriFilter: _kategoriFilter, tahun: _selectedTahun)}.pdf';
+          '${buildReportJudul(blokTitle: blokTitle, kategoriFilter: _controller.kategoriFilter, tahun: _controller.selectedTahun)}.pdf';
       await DocumentPreviewScreen.printOrPreview(
         context,
         pdfBytes: bytes,
         fileName: fileName,
       );
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Gagal menyiapkan cetakan: ${friendlyErrorMessage(e)}',
-          ),
-        ),
-      );
+      _showSnackBar('Gagal menyiapkan cetakan: ${friendlyErrorMessage(e)}');
     } finally {
       _isPrinting = false;
     }
   }
 
   Future<void> _cetakLaporan() async {
-    if (!_tampilkanGrafik && _records.isEmpty) {
+    if (!_controller.tampilkanGrafik && _controller.records.isEmpty) {
       await _tampilkanPeringatanDataKosongCetak(
         'Tidak ada data DHKP pada filter yang dipilih untuk dicetak.',
       );
@@ -1768,8 +1136,10 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
         ? 'Semua Blok'
         : 'Blok ${opsi.blok}';
     await _cetakPdfDenganBatal(
-      loadRecords: () =>
-          _scopedRecordsForExport(opsi.blok, !opsi.sertakanNihil),
+      loadRecords: () => _controller.loadScopedRecordsForExport(
+        blokOverride: opsi.blok,
+        excludeNihilOverride: !opsi.sertakanNihil,
+      ),
       blokTitle: blokTitle,
       emptyMessage:
           'Tidak ada data DHKP pada filter yang dipilih untuk dicetak.',
@@ -1778,28 +1148,24 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
   }
 
   /// Pintasan Cetak Cepat (`Ctrl + P`):
-  /// - Jika sedang di tab Grafik: mencetak grafik/diagram aktif (atau 1 bulan
-  ///   yang dipilih pada Tren Pembayaran) dengan opsi Batal Cetak.
-  /// - Jika sedang di tampilan Tabel DHKP: mencetak data `_records` yang sedang
-  ///   disaring di layar dengan dialog progres serta tombol Batal Cetak.
+  /// - Jika sedang di tab Grafik: mencetak grafik/diagram aktif.
+  /// - Jika sedang di tampilan Tabel DHKP: mencetak data aktif yang sedang disaring.
   Future<void> _cetakLangsungShortcut() async {
-    if (_loading || _busy) return;
-    if (_tampilkanGrafik) {
+    if (_controller.loading || _controller.busy) return;
+    if (_controller.tampilkanGrafik) {
       await _printGrafikCallback?.call();
       return;
     }
 
-    if (_records.isEmpty) {
+    if (_controller.records.isEmpty) {
       await _tampilkanPeringatanDataKosongCetak(
         'Tidak ada data DHKP pada filter yang dipilih untuk dicetak.',
       );
       return;
     }
 
-    final blokTitle = (_selectedBlok == null || _selectedBlok == semuaBlokValue)
-        ? (_selectedWilayah != null ? 'Dusun $_selectedWilayah' : 'Semua Blok')
-        : 'Blok $_selectedBlok';
-    final targetRecords = List<BlokRecord>.from(_records);
+    final blokTitle = _controller.resolveScopeTitle();
+    final targetRecords = List<BlokRecord>.from(_controller.records);
     await _cetakPdfDenganBatal(
       loadRecords: () async => targetRecords,
       blokTitle: blokTitle,
@@ -1813,21 +1179,24 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) =>
-            KolaseFotoScreen(initialBlok: _selectedBlok, bloks: _bloks),
+        builder: (_) => KolaseFotoScreen(
+          initialBlok: _controller.selectedBlok,
+          bloks: _controller.bloks,
+        ),
       ),
     );
   }
 
   void _bukaPeta() {
+    final selectedBlok = _controller.selectedBlok;
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => DhkpMapScreen(
-          initialRecords: _records,
-          initialDusun: _selectedWilayah,
-          initialBlok: (_selectedBlok != null && _selectedBlok != 'Semua')
-              ? _selectedBlok
+          initialRecords: _controller.records,
+          initialDusun: _controller.selectedWilayah,
+          initialBlok: (selectedBlok != null && selectedBlok != 'Semua')
+              ? selectedBlok
               : null,
         ),
       ),
@@ -1835,27 +1204,179 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
   }
 
   void _bukaTargetPacingDialog() {
-    final blokTitle = _selectedBlok == null || _selectedBlok == semuaBlokValue
-        ? (_selectedWilayah != null
-              ? 'Dusun $_selectedWilayah'
-              : 'Semua Wilayah (Desa)')
-        : 'Blok $_selectedBlok';
+    final metrics = _controller.summaryMetrics;
     showTargetPacingDialog(
       context,
-      totalKetetapan: _summaryMetrics.totalNominal,
-      realisasi: _summaryMetrics.sudahBayarNominal,
-      totalNop: _summaryMetrics.totalCount,
-      wilayahTitle: blokTitle,
+      totalKetetapan: metrics.totalNominal,
+      realisasi: metrics.sudahBayarNominal,
+      totalNop: metrics.totalCount,
+      wilayahTitle: _controller.resolveScopeTitle(
+        allDesaLabel: 'Semua Wilayah (Desa)',
+      ),
     );
   }
 
-  void _bukaKalkulatorAjb() {
-    showStandaloneAjbDialog(context);
+  void _handleToggleGrafikMode() {
+    FeatureTourController.dismissActiveTour();
+    _controller.toggleGrafikMode();
+    if (!_controller.tampilkanGrafik) {
+      FeatureTourController.startTourIfNeeded(
+        context: context,
+        tourId: 'dhkp_table_view',
+        steps: _buildTableTourSteps(),
+      );
+    }
+  }
+
+  void _handleMoreMenuSelection(String action) {
+    switch (action) {
+      case 'unggah_dhkp':
+        _uploadDataDialog();
+      case 'buat_laporan_dat':
+        _buatLaporanDatDialog();
+      case 'peta_dhkp':
+        _bukaPeta();
+      case 'cetak':
+        _cetakDariMenu();
+      case 'bagikan':
+        _executeReportExport(const ShareDhkpReportStrategy());
+      case 'unduh':
+        _executeReportExport(const DownloadDhkpReportStrategy());
+      case 'kolase':
+        _bukaKolaseFoto();
+      case 'cek_massal':
+        _cekStatusBayarMassal();
+      case 'kalkulator_ajb':
+        showStandaloneAjbDialog(context);
+    }
+  }
+
+  PreferredSizeWidget _buildAppBar() {
+    final isGrafik = _controller.tampilkanGrafik;
+    return AppBar(
+      titleSpacing: 4,
+      title: const Text('Data DHKP'),
+      actions: [
+        IconButton(
+          key: _toggleGrafikButtonKey,
+          visualDensity: VisualDensity.compact,
+          onPressed: _handleToggleGrafikMode,
+          icon: Icon(
+            isGrafik ? Icons.receipt_long_rounded : Icons.bar_chart_rounded,
+          ),
+          tooltip: isGrafik
+              ? 'Beralih ke Tabel Data DHKP'
+              : 'Beralih ke Visual Grafik',
+        ),
+        KeyedSubtree(
+          key: _targetPacingTourKey,
+          child: IconButton(
+            key: const ValueKey('dhkp_target_pacing_btn'),
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.speed_rounded),
+            tooltip: 'Target & Laju Penagihan',
+            onPressed: _bukaTargetPacingDialog,
+          ),
+        ),
+        FeatureTourHelpButton(onPressed: _onHelpPressed),
+        PopupMenuButton<String>(
+          key: _moreMenuButtonKey,
+          icon: const Icon(Icons.more_vert_rounded),
+          tooltip: 'Menu & Aksi Lainnya',
+          onSelected: _handleMoreMenuSelection,
+          itemBuilder: (_) => _buildMoreMenuItems(),
+        ),
+      ],
+    );
+  }
+
+  PopupMenuItem<String> _buildMoreMenuItem(
+    String value,
+    IconData icon,
+    String title,
+  ) {
+    return PopupMenuItem<String>(
+      value: value,
+      child: ListTile(
+        leading: Icon(icon),
+        title: Text(title),
+        contentPadding: EdgeInsets.zero,
+        dense: true,
+      ),
+    );
+  }
+
+  List<PopupMenuEntry<String>> _buildMoreMenuItems() {
+    return [
+      _buildMoreMenuItem(
+        'unggah_dhkp',
+        Icons.upload_file_outlined,
+        'Unggah Berkas DHKP / Laporan (.dat)',
+      ),
+      if (_controller.bloks.isNotEmpty) ...[
+        _buildMoreMenuItem(
+          'buat_laporan_dat',
+          Icons.download_rounded,
+          'Buat Paket Laporan (.dat)',
+        ),
+        const PopupMenuItem(
+          value: 'peta_dhkp',
+          child: ListTile(
+            leading: Icon(Icons.explore_outlined),
+            title: Text.rich(
+              TextSpan(
+                text: 'Peta Objek Pajak ',
+                children: [
+                  TextSpan(
+                    text: '(Eksperimental)',
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: Color(0xFFE67E22),
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+          ),
+        ),
+        const PopupMenuDivider(),
+        _buildMoreMenuItem('cetak', Icons.print_outlined, 'Cetak Laporan'),
+        if (Platform.isAndroid)
+          _buildMoreMenuItem(
+            'bagikan',
+            Icons.share_outlined,
+            'Bagikan Laporan',
+          ),
+        _buildMoreMenuItem(
+          'unduh',
+          Icons.download_outlined,
+          'Unduh Berkas (PDF/Excel/CSV)',
+        ),
+        const PopupMenuDivider(),
+        _buildMoreMenuItem(
+          'kolase',
+          Icons.auto_awesome_mosaic_outlined,
+          'Kolase Gambar Dokumentasi',
+        ),
+        _buildMoreMenuItem(
+          'cek_massal',
+          Icons.fact_check_outlined,
+          'Cek Status Bayar Massal',
+        ),
+        _buildMoreMenuItem(
+          'kalkulator_ajb',
+          Icons.calculate_outlined,
+          'Kalkulator AJB & Simulasi NJOP',
+        ),
+      ],
+    ];
   }
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
         const SingleActivator(LogicalKeyboardKey.keyP, control: true):
@@ -1865,1138 +1386,761 @@ class _BlokCatatanScreenState extends State<BlokCatatanScreen> {
       },
       child: Focus(
         autofocus: true,
-        child: Scaffold(
-          appBar: AppBar(
-            titleSpacing: 4,
-            title: const Text('Data DHKP'),
-            actions: [
-              IconButton(
-                key: _toggleGrafikButtonKey,
-                visualDensity: VisualDensity.compact,
-                onPressed: () {
-                  FeatureTourController.dismissActiveTour();
-                  setState(() {
-                    _tampilkanGrafik = !_tampilkanGrafik;
-                    _updateScreenSecurity();
-                  });
-                  if (!_tampilkanGrafik) {
-                    FeatureTourController.startTourIfNeeded(
-                      context: context,
-                      tourId: 'dhkp_table_view',
-                      steps: _buildTableTourSteps(),
-                    );
-                  }
-                },
-                icon: Icon(
-                  _tampilkanGrafik
-                      ? Icons.receipt_long_rounded
-                      : Icons.bar_chart_rounded,
-                ),
-                tooltip: _tampilkanGrafik
-                    ? 'Beralih ke Tabel Data DHKP'
-                    : 'Beralih ke Visual Grafik',
-              ),
-              KeyedSubtree(
-                key: _targetPacingTourKey,
-                child: IconButton(
-                  key: const ValueKey('dhkp_target_pacing_btn'),
-                  visualDensity: VisualDensity.compact,
-                  icon: const Icon(Icons.speed_rounded),
-                  tooltip: 'Target & Laju Penagihan',
-                  onPressed: _bukaTargetPacingDialog,
+        child: ListenableBuilder(
+          listenable: _controller,
+          builder: (context, _) {
+            return Scaffold(
+              appBar: _buildAppBar(),
+              body: SafeArea(
+                child: AnimatedSwitcher(
+                  duration: AppMotion.resolve(context, AppMotion.complex),
+                  switchInCurve: AppMotion.enterCurve,
+                  switchOutCurve: AppMotion.exitCurve,
+                  child: _buildBodyContent(),
                 ),
               ),
-              FeatureTourHelpButton(onPressed: _onHelpPressed),
-              PopupMenuButton<String>(
-                key: _moreMenuButtonKey,
-                icon: const Icon(Icons.more_vert_rounded),
-                tooltip: 'Menu & Aksi Lainnya',
-                onSelected: (val) {
-                  switch (val) {
-                    case 'unggah_dhkp':
-                      _uploadDataDialog();
-                      break;
-                    case 'buat_laporan_dat':
-                      _buatLaporanDatDialog();
-                      break;
-                    case 'peta_dhkp':
-                      _bukaPeta();
-                      break;
-                    case 'cetak':
-                      _cetakDariMenu();
-                      break;
-                    case 'bagikan':
-                      _bagikanLaporan();
-                      break;
-                    case 'unduh':
-                      _unduhLaporan();
-                      break;
-                    case 'kolase':
-                      _bukaKolaseFoto();
-                      break;
-                    case 'cek_massal':
-                      _cekStatusBayarMassal();
-                      break;
-                    case 'kalkulator_ajb':
-                      _bukaKalkulatorAjb();
-                      break;
-                  }
-                },
-                itemBuilder: (context) => [
-                  const PopupMenuItem(
-                    value: 'unggah_dhkp',
-                    child: ListTile(
-                      leading: Icon(Icons.upload_file_outlined),
-                      title: Text('Unggah Berkas DHKP / Laporan (.dat)'),
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                    ),
-                  ),
-                  if (_bloks.isNotEmpty) ...[
-                    const PopupMenuItem(
-                      value: 'buat_laporan_dat',
-                      child: ListTile(
-                        leading: Icon(Icons.download_rounded),
-                        title: Text('Buat Paket Laporan (.dat)'),
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                      ),
-                    ),
-                    const PopupMenuItem(
-                      value: 'peta_dhkp',
-                      child: ListTile(
-                        leading: Icon(Icons.explore_outlined),
-                        title: Text.rich(
-                          TextSpan(
-                            text: 'Peta Objek Pajak ',
-                            children: [
-                              TextSpan(
-                                text: '(Eksperimental)',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  color: Color(0xFFE67E22),
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                      ),
-                    ),
-                    const PopupMenuDivider(),
-                    const PopupMenuItem(
-                      value: 'cetak',
-                      child: ListTile(
-                        leading: Icon(Icons.print_outlined),
-                        title: Text('Cetak Laporan'),
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                      ),
-                    ),
-                    if (Platform.isAndroid)
-                      const PopupMenuItem(
-                        value: 'bagikan',
-                        child: ListTile(
-                          leading: Icon(Icons.share_outlined),
-                          title: Text('Bagikan Laporan'),
-                          contentPadding: EdgeInsets.zero,
-                          dense: true,
-                        ),
-                      ),
-                    const PopupMenuItem(
-                      value: 'unduh',
-                      child: ListTile(
-                        leading: Icon(Icons.download_outlined),
-                        title: Text('Unduh Berkas (PDF/Excel/CSV)'),
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                      ),
-                    ),
-                    const PopupMenuDivider(),
-                    const PopupMenuItem(
-                      value: 'kolase',
-                      child: ListTile(
-                        leading: Icon(Icons.auto_awesome_mosaic_outlined),
-                        title: Text('Kolase Gambar Dokumentasi'),
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                      ),
-                    ),
-                    const PopupMenuItem(
-                      value: 'cek_massal',
-                      child: ListTile(
-                        leading: Icon(Icons.fact_check_outlined),
-                        title: Text('Cek Status Bayar Massal'),
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                      ),
-                    ),
-                    const PopupMenuItem(
-                      value: 'kalkulator_ajb',
-                      child: ListTile(
-                        leading: Icon(Icons.calculate_outlined),
-                        title: Text('Kalkulator AJB & Simulasi NJOP'),
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ],
-          ),
-          body: SafeArea(
-            child: AnimatedSwitcher(
-              duration: AppMotion.resolve(context, AppMotion.complex),
-              switchInCurve: AppMotion.enterCurve,
-              switchOutCurve: AppMotion.exitCurve,
-              child: (_loading || (_busy && _allBloks.isEmpty))
-                  ? BlokCatatanLoadingView(
-                      key: const ValueKey('loading-view'),
-                      title: _loading
-                          ? 'Memuat Data DHKP & Status Bayar'
-                          : _busyMessage,
-                    )
-                  : (_allBloks.isEmpty || (!_isOperator && _bloks.isEmpty))
-                  ? Center(
-                      key: const ValueKey('empty-view'),
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 480),
-                          child: AppEmptyStateCard(
-                            icon: Icons.folder_open_rounded,
-                            title: 'Belum Ada Data DHKP',
-                            subtitle:
-                                'Belum ada data DHKP. Tekan tombol di bawah atau menu tiga titik (⋮) di kanan atas lalu pilih Unggah Berkas DHKP '
-                                'untuk memuat berkas daftar pajak.',
-                            actionLabel: 'Unggah Berkas DHKP',
-                            actionIcon: Icons.upload_file_outlined,
-                            onAction: _uploadDataDialog,
-                          ),
-                        ),
-                      ),
-                    )
-                  : Padding(
-                      key: const ValueKey('content-view'),
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (DusunData.instance.isDusunLocked) ...[
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 8,
-                              ),
-                              decoration: BoxDecoration(
-                                color: isDark
-                                    ? Colors.blueGrey.shade900
-                                    : Colors.blue.shade50,
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                  color: isDark
-                                      ? Colors.blueGrey.shade700
-                                      : Colors.blue.shade200,
-                                ),
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    Icons.lock_outline_rounded,
-                                    size: 18,
-                                    color: isDark
-                                        ? Colors.blue.shade200
-                                        : Colors.blue.shade700,
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      'Pembatas Wilayah: Dusun $_selectedWilayah (${_bloks.length} blok)',
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.w600,
-                                        fontSize: 13,
-                                        color: isDark
-                                            ? Colors.blue.shade200
-                                            : Colors.blue.shade800,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                          ] else if (_isOperator || dusunList.length > 1) ...[
-                            DropdownButtonFormField<int?>(
-                              initialValue: _selectedWilayah,
-                              decoration: const InputDecoration(
-                                labelText: 'Wilayah (Dusun)',
-                                border: OutlineInputBorder(),
-                              ),
-                              items: [
-                                const DropdownMenuItem<int?>(
-                                  value: null,
-                                  child: Text('Semua Wilayah (Desa)'),
-                                ),
-                                for (final dusun in dusunList)
-                                  DropdownMenuItem<int?>(
-                                    value: dusun.number,
-                                    child: Text(
-                                      '${dusun.label} (${dusun.bloks.length} blok)',
-                                    ),
-                                  ),
-                              ],
-                              onChanged: _pilihWilayah,
-                            ),
-                            const SizedBox(height: 8),
-                          ],
-                          Row(
-                            key: _filterBlokTahunKey,
-                            children: [
-                              Expanded(
-                                flex: 2,
-                                child: DropdownButtonFormField<String>(
-                                  key: ValueKey(
-                                    'blok-dropdown-$_selectedWilayah',
-                                  ),
-                                  initialValue: _selectedBlok,
-                                  isExpanded: true,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Blok',
-                                    border: OutlineInputBorder(),
-                                  ),
-                                  items: [
-                                    const DropdownMenuItem(
-                                      value: semuaBlokValue,
-                                      child: Text(
-                                        'Semua Blok',
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                    for (final b in _bloks)
-                                      DropdownMenuItem(
-                                        value: b,
-                                        child: Text(
-                                          'Blok ${int.tryParse(b) ?? b}',
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                  ],
-                                  onChanged: _pilihBlok,
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: DropdownButtonFormField<String>(
-                                  initialValue: _selectedTahun,
-                                  isExpanded: true,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Tahun',
-                                    border: OutlineInputBorder(),
-                                    isDense: true,
-                                    contentPadding: EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                      vertical: 10,
-                                    ),
-                                  ),
-                                  items: [
-                                    for (final y in availableDhkpYears())
-                                      DropdownMenuItem(
-                                        value: '$y',
-                                        child: Text('$y'),
-                                      ),
-                                  ],
-                                  onChanged: (v) {
-                                    if (v != null) _pilihTahun(v);
-                                  },
-                                ),
-                              ),
-                            ],
-                          ),
-                          if (!_tampilkanGrafik) ...[
-                            const SizedBox(height: 8),
-                            Row(
-                              key: _searchFilterSortKey,
-                              children: [
-                                Expanded(
-                                  child: TextField(
-                                    controller: _searchController,
-                                    decoration: InputDecoration(
-                                      hintText:
-                                          'Cari Nama WP, NOP, atau Alamat Objek...',
-                                      prefixIcon: const Icon(
-                                        Icons.search,
-                                        size: 20,
-                                      ),
-                                      suffixIcon: _searchQuery.isNotEmpty
-                                          ? IconButton(
-                                              icon: const Icon(
-                                                Icons.clear,
-                                                size: 18,
-                                              ),
-                                              onPressed: () {
-                                                _searchController.clear();
-                                                _searchQuery = '';
-                                                _applyMemoryFilterOnly();
-                                              },
-                                            )
-                                          : null,
-                                      border: const OutlineInputBorder(),
-                                      contentPadding:
-                                          const EdgeInsets.symmetric(
-                                            horizontal: 12,
-                                            vertical: 10,
-                                          ),
-                                      isDense: true,
-                                    ),
-                                    onChanged: (val) {
-                                      _searchQuery = val;
-                                      _applyMemoryFilterOnly();
-                                    },
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                PopupMenuButton<DhkpKategoriFilter>(
-                                  tooltip:
-                                      'Filter Kategori: $_activeKategoriSummaryLabel',
-                                  itemBuilder: (context) => [
-                                    PopupMenuItem<DhkpKategoriFilter>(
-                                      enabled: false,
-                                      padding: EdgeInsets.zero,
-                                      child: StatefulBuilder(
-                                        builder: (ctx, setMenuState) {
-                                          return Column(
-                                            mainAxisSize: MainAxisSize.min,
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.stretch,
-                                            children: [
-                                              for (final k
-                                                  in DhkpKategoriFilter
-                                                      .values) ...[
-                                                () {
-                                                  final isSemua =
-                                                      k ==
-                                                      DhkpKategoriFilter.semua;
-                                                  final isChecked = isSemua
-                                                      ? _isSemuaKategoriActive
-                                                      : _activeKategoris
-                                                            .contains(k);
-                                                  final isOnlyThisSelected =
-                                                      !isSemua &&
-                                                      _activeKategoris.length ==
-                                                          1 &&
-                                                      _activeKategoris.contains(
-                                                        k,
-                                                      );
-                                                  return InkWell(
-                                                    onTap: () {
-                                                      _pilihKategori(k);
-                                                      setMenuState(() {});
-                                                    },
-                                                    child: Padding(
-                                                      padding:
-                                                          const EdgeInsets.symmetric(
-                                                            horizontal: 14,
-                                                            vertical: 9,
-                                                          ),
-                                                      child: Row(
-                                                        children: [
-                                                          Icon(
-                                                            isChecked
-                                                                ? Icons
-                                                                      .radio_button_checked_rounded
-                                                                : Icons
-                                                                      .radio_button_unchecked_rounded,
-                                                            size: 18,
-                                                            color: isChecked
-                                                                ? Theme.of(
-                                                                    context,
-                                                                  ).colorScheme.primary
-                                                                : Theme.of(
-                                                                    context,
-                                                                  ).disabledColor,
-                                                          ),
-                                                          const SizedBox(
-                                                            width: 10,
-                                                          ),
-                                                          Expanded(
-                                                            child: Text(
-                                                              k.label,
-                                                              style: TextStyle(
-                                                                fontSize: 13.5,
-                                                                color:
-                                                                    Theme.of(
-                                                                          context,
-                                                                        )
-                                                                        .textTheme
-                                                                        .bodyMedium
-                                                                        ?.color,
-                                                                fontWeight:
-                                                                    isChecked
-                                                                    ? FontWeight
-                                                                          .bold
-                                                                    : FontWeight
-                                                                          .normal,
-                                                              ),
-                                                            ),
-                                                          ),
-                                                          if (!isSemua) ...[
-                                                            const SizedBox(
-                                                              width: 8,
-                                                            ),
-                                                            InkWell(
-                                                              borderRadius:
-                                                                  BorderRadius.circular(
-                                                                    4,
-                                                                  ),
-                                                              onTap: () {
-                                                                _pilihKategori(
-                                                                  k,
-                                                                  onlyThis:
-                                                                      true,
-                                                                );
-                                                                setMenuState(
-                                                                  () {},
-                                                                );
-                                                              },
-                                                              child: Container(
-                                                                padding:
-                                                                    const EdgeInsets.symmetric(
-                                                                      horizontal:
-                                                                          7,
-                                                                      vertical:
-                                                                          3,
-                                                                    ),
-                                                                decoration: BoxDecoration(
-                                                                  color:
-                                                                      isOnlyThisSelected
-                                                                      ? Theme.of(
-                                                                          context,
-                                                                        ).colorScheme.primaryContainer
-                                                                      : Theme.of(
-                                                                          context,
-                                                                        ).colorScheme.surfaceContainerHighest,
-                                                                  borderRadius:
-                                                                      BorderRadius.circular(
-                                                                        4,
-                                                                      ),
-                                                                  border: Border.all(
-                                                                    color:
-                                                                        isOnlyThisSelected
-                                                                        ? Theme.of(
-                                                                            context,
-                                                                          ).colorScheme.primary
-                                                                        : Theme.of(
-                                                                            context,
-                                                                          ).colorScheme.outlineVariant,
-                                                                    width: 0.8,
-                                                                  ),
-                                                                ),
-                                                                child: Text(
-                                                                  'Hanya',
-                                                                  style: TextStyle(
-                                                                    fontSize:
-                                                                        10.5,
-                                                                    fontWeight:
-                                                                        FontWeight
-                                                                            .w600,
-                                                                    color:
-                                                                        isOnlyThisSelected
-                                                                        ? Theme.of(
-                                                                            context,
-                                                                          ).colorScheme.primary
-                                                                        : Theme.of(
-                                                                            context,
-                                                                          ).colorScheme.onSurfaceVariant,
-                                                                  ),
-                                                                ),
-                                                              ),
-                                                            ),
-                                                          ],
-                                                        ],
-                                                      ),
-                                                    ),
-                                                  );
-                                                }(),
-                                              ],
-                                            ],
-                                          );
-                                        },
-                                      ),
-                                    ),
-                                  ],
-                                  child: Container(
-                                    height: 40,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: !_isSemuaKategoriActive
-                                          ? Theme.of(
-                                              context,
-                                            ).colorScheme.primaryContainer
-                                          : null,
-                                      border: Border.all(
-                                        color: !_isSemuaKategoriActive
-                                            ? Theme.of(
-                                                context,
-                                              ).colorScheme.primary
-                                            : Theme.of(
-                                                context,
-                                              ).colorScheme.outline,
-                                      ),
-                                      borderRadius: BorderRadius.circular(6),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(
-                                          !_isSemuaKategoriActive
-                                              ? Icons.filter_alt_rounded
-                                              : Icons.filter_list_rounded,
-                                          size: 20,
-                                          color: !_isSemuaKategoriActive
-                                              ? Theme.of(
-                                                  context,
-                                                ).colorScheme.onPrimaryContainer
-                                              : null,
-                                        ),
-                                        if (!_isSemuaKategoriActive) ...[
-                                          const SizedBox(width: 6),
-                                          Text(
-                                            _activeKategoriSummaryLabel,
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              fontWeight: FontWeight.w600,
-                                              color: Theme.of(
-                                                context,
-                                              ).colorScheme.onPrimaryContainer,
-                                            ),
-                                          ),
-                                        ],
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                PopupMenuButton<BlokSortBy>(
-                                  tooltip: 'Urutkan: ${_sortBy.label}',
-                                  initialValue: _sortBy,
-                                  onSelected: _pilihSort,
-                                  itemBuilder: (context) => [
-                                    for (final s in BlokSortBy.values)
-                                      PopupMenuItem<BlokSortBy>(
-                                        value: s,
-                                        child: Row(
-                                          children: [
-                                            Icon(
-                                              _sortBy == s
-                                                  ? Icons.check_circle_rounded
-                                                  : Icons.circle_outlined,
-                                              size: 18,
-                                              color: _sortBy == s
-                                                  ? Theme.of(
-                                                      context,
-                                                    ).colorScheme.primary
-                                                  : null,
-                                            ),
-                                            const SizedBox(width: 10),
-                                            Text(
-                                              s.label,
-                                              style: TextStyle(
-                                                fontWeight: _sortBy == s
-                                                    ? FontWeight.bold
-                                                    : FontWeight.normal,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                  ],
-                                  child: Container(
-                                    height: 40,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: _sortBy != BlokSortBy.blokWilayah
-                                          ? Theme.of(
-                                              context,
-                                            ).colorScheme.secondaryContainer
-                                          : null,
-                                      border: Border.all(
-                                        color: _sortBy != BlokSortBy.blokWilayah
-                                            ? Theme.of(
-                                                context,
-                                              ).colorScheme.secondary
-                                            : Theme.of(
-                                                context,
-                                              ).colorScheme.outline,
-                                      ),
-                                      borderRadius: BorderRadius.circular(6),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(
-                                          Icons.sort_rounded,
-                                          size: 20,
-                                          color:
-                                              _sortBy != BlokSortBy.blokWilayah
-                                              ? Theme.of(context)
-                                                    .colorScheme
-                                                    .onSecondaryContainer
-                                              : null,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
-                          SmoothActivityBanner(
-                            isActive: _busy,
-                            message: _busyMessage,
-                            icon: _busyIcon,
-                            margin: const EdgeInsets.symmetric(vertical: 6),
-                          ),
-                          if (!_busy) const SizedBox(height: 8),
-                          Expanded(
-                            child: _tampilkanGrafik
-                                ? DhkpGrafikView(
-                                    key: ValueKey(
-                                      'dhkp_grafik_${_selectedBlok}_${_selectedWilayah}_$_selectedTahun',
-                                    ),
-                                    records: _grafikScopeRecords.isNotEmpty
-                                        ? _grafikScopeRecords
-                                        : (_allScopeRecords.isNotEmpty
-                                              ? _allScopeRecords
-                                              : _records),
-                                    selectedBlok: _selectedBlok,
-                                    selectedWilayah: _selectedWilayah,
-                                    selectedTahun: _selectedTahun,
-                                    onTahunChanged: _pilihTahun,
-                                    onRegisterShowTour: (fn) =>
-                                        _showGrafikTour = fn,
-                                    onRegisterPrintShortcut: (fn) =>
-                                        _printGrafikCallback = fn,
-                                  )
-                                : _records.isEmpty
-                                ? const Center(
-                                    child: Text(
-                                      'Tidak ada data untuk filter ini.',
-                                    ),
-                                  )
-                                : () {
-                                    final totalRecords = _records.length;
-                                    final totalPages = _rowsPerPage > 0
-                                        ? (totalRecords == 0
-                                              ? 1
-                                              : ((totalRecords - 1) ~/
-                                                        _rowsPerPage) +
-                                                    1)
-                                        : 1;
-                                    final safePage = _currentPage.clamp(
-                                      0,
-                                      totalPages > 0 ? totalPages - 1 : 0,
-                                    );
-                                    final startIndex = _rowsPerPage > 0
-                                        ? safePage * _rowsPerPage
-                                        : 0;
-                                    final endIndex = _rowsPerPage > 0
-                                        ? ((safePage + 1) * _rowsPerPage >
-                                                  totalRecords
-                                              ? totalRecords
-                                              : (safePage + 1) * _rowsPerPage)
-                                        : totalRecords;
-                                    final pagedRecords = totalRecords == 0
-                                        ? <BlokRecord>[]
-                                        : _records.sublist(
-                                            startIndex,
-                                            endIndex,
-                                          );
+            );
+          },
+        ),
+      ),
+    );
+  }
 
-                                    return Column(
-                                      key: _tableAreaKey,
-                                      children: [
-                                        Expanded(
-                                          child: Scrollbar(
-                                            controller:
-                                                _verticalScrollController,
-                                            thumbVisibility: true,
-                                            interactive: true,
-                                            notificationPredicate: (notif) =>
-                                                notif.metrics.axis ==
-                                                Axis.vertical,
-                                            child: Scrollbar(
-                                              controller:
-                                                  _horizontalScrollController,
-                                              thumbVisibility: true,
-                                              trackVisibility: true,
-                                              interactive: true,
-                                              scrollbarOrientation:
-                                                  ScrollbarOrientation.bottom,
-                                              notificationPredicate: (notif) =>
-                                                  notif.metrics.axis ==
-                                                  Axis.horizontal,
-                                              child: SingleChildScrollView(
-                                                controller:
-                                                    _horizontalScrollController,
-                                                scrollDirection:
-                                                    Axis.horizontal,
-                                                physics:
-                                                    const AlwaysScrollableScrollPhysics(),
-                                                child: SingleChildScrollView(
-                                                  controller:
-                                                      _verticalScrollController,
-                                                  scrollDirection:
-                                                      Axis.vertical,
-                                                  physics:
-                                                      const AlwaysScrollableScrollPhysics(),
-                                                  child: DataTable(
-                                                    columnSpacing: 18,
-                                                    horizontalMargin: 12,
-                                                    columns: const [
-                                                      DataColumn(
-                                                        label: Text('No'),
-                                                      ),
-                                                      DataColumn(
-                                                        label: Text('Nama WP'),
-                                                      ),
-                                                      DataColumn(
-                                                        label: Text(
-                                                          'NOP / Blok',
-                                                        ),
-                                                      ),
-                                                      DataColumn(
-                                                        label: Text(
-                                                          'Tahun Pajak',
-                                                        ),
-                                                      ),
-                                                      DataColumn(
-                                                        label: Text(
-                                                          'Pokok / Ketetapan',
-                                                        ),
-                                                      ),
-                                                      DataColumn(
-                                                        label: Text(
-                                                          'Status Bayar',
-                                                        ),
-                                                      ),
-                                                      DataColumn(
-                                                        label: Text('Gambar'),
-                                                      ),
-                                                      DataColumn(
-                                                        label: Text('Aksi'),
-                                                      ),
-                                                      DataColumn(
-                                                        label: Text('Catatan'),
-                                                      ),
-                                                    ],
-                                                    rows: [
-                                                      for (
-                                                        var i = 0;
-                                                        i < pagedRecords.length;
-                                                        i++
-                                                      ) ...[
-                                                        () {
-                                                          final r =
-                                                              pagedRecords[i];
-                                                          final isDark =
-                                                              Theme.of(
-                                                                context,
-                                                              ).brightness ==
-                                                              Brightness.dark;
+  Widget _buildBodyContent() {
+    if (_controller.isInitialLoadingView) {
+      return BlokCatatanLoadingView(
+        key: const ValueKey('loading-view'),
+        title: _controller.loading
+            ? 'Memuat Data DHKP & Status Bayar'
+            : _controller.busyMessage,
+      );
+    }
 
-                                                          return DataRow(
-                                                            color: WidgetStateProperty.resolveWith<Color?>((
-                                                              states,
-                                                            ) {
-                                                              if (r
-                                                                  .isTargetPemda) {
-                                                                return isDark
-                                                                    ? Colors
-                                                                          .red
-                                                                          .shade900
-                                                                          .withValues(
-                                                                            alpha:
-                                                                                0.38,
-                                                                          )
-                                                                    : Colors
-                                                                          .red
-                                                                          .shade100
-                                                                          .withValues(
-                                                                            alpha:
-                                                                                0.65,
-                                                                          );
-                                                              }
-                                                              return null;
-                                                            }),
-                                                            cells: [
-                                                              DataCell(
-                                                                Row(
-                                                                  mainAxisSize:
-                                                                      MainAxisSize
-                                                                          .min,
-                                                                  children: [
-                                                                    Text(
-                                                                      '${startIndex + i + 1}',
-                                                                    ),
-                                                                    if (r
-                                                                        .isTargetPemda) ...[
-                                                                      const SizedBox(
-                                                                        width:
-                                                                            4,
-                                                                      ),
-                                                                      Container(
-                                                                        padding: const EdgeInsets.symmetric(
-                                                                          horizontal:
-                                                                              4,
-                                                                          vertical:
-                                                                              1,
-                                                                        ),
-                                                                        decoration: BoxDecoration(
-                                                                          color: Colors
-                                                                              .red
-                                                                              .shade700,
-                                                                          borderRadius:
-                                                                              BorderRadius.circular(
-                                                                                4,
-                                                                              ),
-                                                                        ),
-                                                                        child: const Text(
-                                                                          'PEMDA',
-                                                                          style: TextStyle(
-                                                                            color:
-                                                                                Colors.white,
-                                                                            fontSize:
-                                                                                9,
-                                                                            fontWeight:
-                                                                                FontWeight.bold,
-                                                                          ),
-                                                                        ),
-                                                                      ),
-                                                                    ],
-                                                                  ],
-                                                                ),
-                                                              ),
-                                                              DataCell(
-                                                                Text(
-                                                                  r.namaWajibPajak,
-                                                                  style: const TextStyle(
-                                                                    fontWeight:
-                                                                        FontWeight
-                                                                            .w600,
-                                                                  ),
-                                                                ),
-                                                              ),
-                                                              DataCell(
-                                                                Column(
-                                                                  crossAxisAlignment:
-                                                                      CrossAxisAlignment
-                                                                          .start,
-                                                                  mainAxisAlignment:
-                                                                      MainAxisAlignment
-                                                                          .center,
-                                                                  children: [
-                                                                    Text(
-                                                                      r.nop,
-                                                                      style: const TextStyle(
-                                                                        fontWeight:
-                                                                            FontWeight.w500,
-                                                                      ),
-                                                                    ),
-                                                                    Text(
-                                                                      'Blok ${r.blok} No ${r.wilayah}',
-                                                                      style: const TextStyle(
-                                                                        fontSize:
-                                                                            11,
-                                                                        color: Colors
-                                                                            .grey,
-                                                                      ),
-                                                                    ),
-                                                                  ],
-                                                                ),
-                                                              ),
-                                                              DataCell(
-                                                                Text(
-                                                                  r.tahunBayar,
-                                                                ),
-                                                              ),
-                                                              DataCell(
-                                                                Text(
-                                                                  r.formattedJumlahPbb,
-                                                                ),
-                                                              ),
-                                                              DataCell(
-                                                                DhkpStatusBadge(
-                                                                  record: r,
-                                                                ),
-                                                              ),
-                                                              DataCell(
-                                                                _buildGambarCell(
-                                                                  r,
-                                                                ),
-                                                              ),
-                                                              DataCell(
-                                                                Row(
-                                                                  mainAxisSize:
-                                                                      MainAxisSize
-                                                                          .min,
-                                                                  children: [
-                                                                    IconButton(
-                                                                      onPressed: () =>
-                                                                          _bukaRincianDialog(
-                                                                            r,
-                                                                          ),
-                                                                      icon: const Icon(
-                                                                        Icons
-                                                                            .receipt_long,
-                                                                        color: Colors
-                                                                            .blue,
-                                                                      ),
-                                                                      tooltip:
-                                                                          'Rincian Objek & Pembayaran',
-                                                                    ),
-                                                                    if (r
-                                                                        .isPaid)
-                                                                      IconButton(
-                                                                        onPressed: () =>
-                                                                            _cetakBuktiBayar(
-                                                                              r,
-                                                                            ),
-                                                                        icon: const Icon(
-                                                                          Icons
-                                                                              .picture_as_pdf,
-                                                                          color:
-                                                                              Colors.green,
-                                                                        ),
-                                                                        tooltip:
-                                                                            'Cetak Bukti Bayar',
-                                                                      )
-                                                                    else
-                                                                      IconButton(
-                                                                        onPressed: () =>
-                                                                            _bukaStatusBayar(
-                                                                              r,
-                                                                            ),
-                                                                        icon: const Icon(
-                                                                          Icons
-                                                                              .fact_check_outlined,
-                                                                          color:
-                                                                              Colors.teal,
-                                                                        ),
-                                                                        tooltip:
-                                                                            'Cek Status Bayar (Update jika Lunas)',
-                                                                      ),
-                                                                    IconButton(
-                                                                      onPressed: () =>
-                                                                          _bukaKalkulatorNop(
-                                                                            r,
-                                                                          ),
-                                                                      icon: const Icon(
-                                                                        Icons
-                                                                            .calculate_outlined,
-                                                                        color: Colors
-                                                                            .deepPurple,
-                                                                      ),
-                                                                      tooltip:
-                                                                          'Kalkulator Denda, Cicilan & AJB',
-                                                                    ),
-                                                                  ],
-                                                                ),
-                                                              ),
-                                                              DataCell(() {
-                                                                final cleanCatatan =
-                                                                    PbbTabunganHelper.cleanCatatan(
-                                                                      r.catatan,
-                                                                    );
-                                                                final hasCatatan =
-                                                                    cleanCatatan
-                                                                        .isNotEmpty;
-
-                                                                return Row(
-                                                                  mainAxisSize:
-                                                                      MainAxisSize
-                                                                          .min,
-                                                                  children: [
-                                                                    IconButton(
-                                                                      onPressed: () =>
-                                                                          _editCatatanDialog(
-                                                                            r,
-                                                                          ),
-                                                                      icon: Icon(
-                                                                        hasCatatan
-                                                                            ? Icons.edit_note
-                                                                            : Icons.description_outlined,
-                                                                        color:
-                                                                            hasCatatan
-                                                                            ? Colors.amber.shade800
-                                                                            : Colors.grey.shade600,
-                                                                      ),
-                                                                      tooltip:
-                                                                          hasCatatan
-                                                                          ? 'Catatan: $cleanCatatan'
-                                                                          : 'Tambah Catatan Petugas',
-                                                                    ),
-                                                                    DhkpRowCelenganButton(
-                                                                      record: r,
-                                                                      onPressed: () =>
-                                                                          _bukaKalkulatorNop(
-                                                                            r,
-                                                                            initialTab:
-                                                                                1,
-                                                                          ),
-                                                                    ),
-                                                                  ],
-                                                                );
-                                                              }()),
-                                                            ],
-                                                          );
-                                                        }(),
-                                                      ],
-                                                    ],
-                                                  ),
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                        BlokCatatanPaginationBar(
-                                          startIndex: startIndex,
-                                          endIndex: endIndex,
-                                          totalRecords: totalRecords,
-                                          safePage: safePage,
-                                          totalPages: totalPages,
-                                          rowsPerPage: _rowsPerPage,
-                                          onPageChanged: (page) => setState(
-                                            () => _currentPage = page,
-                                          ),
-                                          onRowsPerPageChanged: (rows) =>
-                                              setState(() {
-                                                _rowsPerPage = rows;
-                                                _currentPage = 0;
-                                              }),
-                                        ),
-                                      ],
-                                    );
-                                  }(),
-                          ),
-                          if (!_tampilkanGrafik)
-                            DhkpSummaryFooterCard(
-                              key: _summaryFooterKey,
-                              metrics: _summaryMetrics,
-                            ),
-                        ],
-                      ),
-                    ),
+    if (_controller.isEmptyState) {
+      return Center(
+        key: const ValueKey('empty-view'),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 480),
+            child: AppEmptyStateCard(
+              icon: Icons.folder_open_rounded,
+              title: 'Belum Ada Data DHKP',
+              subtitle:
+                  'Belum ada data DHKP. Tekan tombol di bawah atau menu tiga titik (⋮) di kanan atas lalu pilih Unggah Berkas DHKP '
+                  'untuk memuat berkas daftar pajak.',
+              actionLabel: 'Unggah Berkas DHKP',
+              actionIcon: Icons.upload_file_outlined,
+              onAction: _uploadDataDialog,
             ),
           ),
         ),
+      );
+    }
+
+    return Padding(
+      key: const ValueKey('content-view'),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _BlokCatatanFilterBar(
+            controller: _controller,
+            searchController: _searchController,
+            filterBlokTahunKey: _filterBlokTahunKey,
+            searchFilterSortKey: _searchFilterSortKey,
+          ),
+          SmoothActivityBanner(
+            isActive: _controller.busy,
+            message: _controller.busyMessage,
+            icon: _controller.busyIcon,
+            margin: const EdgeInsets.symmetric(vertical: 6),
+          ),
+          if (!_controller.busy) const SizedBox(height: 8),
+          Expanded(
+            child: _controller.tampilkanGrafik
+                ? DhkpGrafikView(
+                    key: ValueKey(
+                      'dhkp_grafik_${_controller.selectedBlok}_${_controller.selectedWilayah}_${_controller.selectedTahun}',
+                    ),
+                    records: _controller.effectiveGrafikRecords,
+                    selectedBlok: _controller.selectedBlok,
+                    selectedWilayah: _controller.selectedWilayah,
+                    selectedTahun: _controller.selectedTahun,
+                    onTahunChanged: _controller.selectTahun,
+                    onRegisterShowTour: (fn) => _showGrafikTour = fn,
+                    onRegisterPrintShortcut: (fn) => _printGrafikCallback = fn,
+                  )
+                : _BlokCatatanDataTable(
+                    tableAreaKey: _tableAreaKey,
+                    pageSlice: _controller.currentPageSlice,
+                    verticalScrollController: _verticalScrollController,
+                    horizontalScrollController: _horizontalScrollController,
+                    resolvePhotoSync: _controller.findCachedPhotoSync,
+                    onPhotoTap: _bukaWhatsAppPreview,
+                    onRincianTap: _bukaRincianDialog,
+                    onCetakBuktiTap: (r) =>
+                        _popWithNavigation(r, CheckMode.statusBayar),
+                    onStatusBayarTap: (r) =>
+                        _popWithNavigation(r, CheckMode.statusBayar),
+                    onKalkulatorTap: (r) => _bukaKalkulatorNop(r),
+                    onEditCatatanTap: _editCatatanDialog,
+                    onCelenganTap: (r) => _bukaKalkulatorNop(r, initialTab: 1),
+                    onPageChanged: _controller.setPage,
+                    onRowsPerPageChanged: _controller.setRowsPerPage,
+                  ),
+          ),
+          if (!_controller.tampilkanGrafik)
+            DhkpSummaryFooterCard(
+              key: _summaryFooterKey,
+              metrics: _controller.summaryMetrics,
+            ),
+        ],
       ),
+    );
+  }
+}
+
+// ============================================================================
+// SUB-WIDGET TERENKAPSULASI: BAR FILTER WILAYAH, BLOK, TAHUN, CARI & URUT
+// ============================================================================
+
+class _BlokCatatanFilterBar extends StatelessWidget {
+  final BlokCatatanController controller;
+  final TextEditingController searchController;
+  final GlobalKey filterBlokTahunKey;
+  final GlobalKey searchFilterSortKey;
+
+  const _BlokCatatanFilterBar({
+    required this.controller,
+    required this.searchController,
+    required this.filterBlokTahunKey,
+    required this.searchFilterSortKey,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (DusunData.instance.isDusunLocked) ...[
+          DhkpDialogInfoBanner(
+            icon: Icons.lock_outline_rounded,
+            iconSize: 18,
+            iconColor: isDark ? Colors.blue.shade200 : Colors.blue.shade700,
+            backgroundColor: isDark
+                ? Colors.blueGrey.shade900
+                : Colors.blue.shade50,
+            borderColor: isDark
+                ? Colors.blueGrey.shade700
+                : Colors.blue.shade200,
+            textColor: isDark ? Colors.blue.shade200 : Colors.blue.shade800,
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            message:
+                'Pembatas Wilayah: Dusun ${controller.selectedWilayah} (${controller.bloks.length} blok)',
+          ),
+          const SizedBox(height: 8),
+        ] else if (controller.isOperator || dusunList.length > 1) ...[
+          DropdownButtonFormField<int?>(
+            initialValue: controller.selectedWilayah,
+            decoration: const InputDecoration(
+              labelText: 'Wilayah (Dusun)',
+              border: OutlineInputBorder(),
+            ),
+            items: [
+              const DropdownMenuItem<int?>(
+                value: null,
+                child: Text('Semua Wilayah (Desa)'),
+              ),
+              for (final dusun in dusunList)
+                DropdownMenuItem<int?>(
+                  value: dusun.number,
+                  child: Text('${dusun.label} (${dusun.bloks.length} blok)'),
+                ),
+            ],
+            onChanged: controller.selectWilayah,
+          ),
+          const SizedBox(height: 8),
+        ],
+        Row(
+          key: filterBlokTahunKey,
+          children: [
+            Expanded(
+              flex: 2,
+              child: DropdownButtonFormField<String>(
+                key: ValueKey('blok-dropdown-${controller.selectedWilayah}'),
+                initialValue: controller.selectedBlok,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Blok',
+                  border: OutlineInputBorder(),
+                ),
+                items: [
+                  const DropdownMenuItem(
+                    value: semuaBlokValue,
+                    child: Text('Semua Blok', overflow: TextOverflow.ellipsis),
+                  ),
+                  for (final b in controller.bloks)
+                    DropdownMenuItem(
+                      value: b,
+                      child: Text(
+                        'Blok ${int.tryParse(b) ?? b}',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+                onChanged: controller.selectBlok,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: DropdownButtonFormField<String>(
+                initialValue: controller.selectedTahun,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Tahun',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                  contentPadding: EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                ),
+                items: [
+                  for (final y in availableDhkpYears())
+                    DropdownMenuItem(value: '$y', child: Text('$y')),
+                ],
+                onChanged: (v) {
+                  if (v != null) controller.selectTahun(v);
+                },
+              ),
+            ),
+          ],
+        ),
+        if (!controller.tampilkanGrafik) ...[
+          const SizedBox(height: 8),
+          Row(
+            key: searchFilterSortKey,
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: searchController,
+                  decoration: InputDecoration(
+                    hintText: 'Cari Nama WP, NOP, atau Alamat Objek...',
+                    prefixIcon: const Icon(Icons.search, size: 20),
+                    suffixIcon: controller.searchQuery.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear, size: 18),
+                            onPressed: () {
+                              searchController.clear();
+                              controller.setSearchQuery('');
+                            },
+                          )
+                        : null,
+                    border: const OutlineInputBorder(),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    isDense: true,
+                  ),
+                  onChanged: controller.setSearchQuery,
+                ),
+              ),
+              const SizedBox(width: 8),
+              _buildKategoriFilterButton(context),
+              const SizedBox(width: 6),
+              _buildSortButton(context),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildKategoriFilterButton(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final hasCustomFilter = !controller.isSemuaKategoriActive;
+
+    return PopupMenuButton<DhkpKategoriFilter>(
+      tooltip: 'Filter Kategori: ${controller.activeKategoriSummaryLabel}',
+      itemBuilder: (context) => [
+        PopupMenuItem<DhkpKategoriFilter>(
+          enabled: false,
+          padding: EdgeInsets.zero,
+          child: StatefulBuilder(
+            builder: (ctx, setMenuState) {
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final k in DhkpKategoriFilter.values)
+                    _buildKategoriOptionRow(ctx, k, setMenuState),
+                ],
+              );
+            },
+          ),
+        ),
+      ],
+      child: Container(
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color: hasCustomFilter ? scheme.primaryContainer : null,
+          border: Border.all(
+            color: hasCustomFilter ? scheme.primary : scheme.outline,
+          ),
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              hasCustomFilter
+                  ? Icons.filter_alt_rounded
+                  : Icons.filter_list_rounded,
+              size: 20,
+              color: hasCustomFilter ? scheme.onPrimaryContainer : null,
+            ),
+            if (hasCustomFilter) ...[
+              const SizedBox(width: 6),
+              Text(
+                controller.activeKategoriSummaryLabel,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: scheme.onPrimaryContainer,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildKategoriOptionRow(
+    BuildContext context,
+    DhkpKategoriFilter kategori,
+    StateSetter setMenuState,
+  ) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isSemua = kategori == DhkpKategoriFilter.semua;
+    final isChecked = isSemua
+        ? controller.isSemuaKategoriActive
+        : controller.activeKategoris.contains(kategori);
+    final isOnlyThisSelected =
+        !isSemua &&
+        controller.activeKategoris.length == 1 &&
+        controller.activeKategoris.contains(kategori);
+
+    return InkWell(
+      onTap: () {
+        controller.toggleKategori(kategori);
+        setMenuState(() {});
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        child: Row(
+          children: [
+            Icon(
+              isChecked
+                  ? Icons.radio_button_checked_rounded
+                  : Icons.radio_button_unchecked_rounded,
+              size: 18,
+              color: isChecked ? scheme.primary : theme.disabledColor,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                kategori.label,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  color: theme.textTheme.bodyMedium?.color,
+                  fontWeight: isChecked ? FontWeight.bold : FontWeight.normal,
+                ),
+              ),
+            ),
+            if (!isSemua) ...[
+              const SizedBox(width: 8),
+              InkWell(
+                borderRadius: BorderRadius.circular(4),
+                onTap: () {
+                  controller.toggleKategori(kategori, onlyThis: true);
+                  setMenuState(() {});
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isOnlyThisSelected
+                        ? scheme.primaryContainer
+                        : scheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(
+                      color: isOnlyThisSelected
+                          ? scheme.primary
+                          : scheme.outlineVariant,
+                      width: 0.8,
+                    ),
+                  ),
+                  child: Text(
+                    'Hanya',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                      color: isOnlyThisSelected
+                          ? scheme.primary
+                          : scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSortButton(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isCustomSort = controller.sortBy != BlokSortBy.blokWilayah;
+
+    return PopupMenuButton<BlokSortBy>(
+      tooltip: 'Urutkan: ${controller.sortBy.label}',
+      initialValue: controller.sortBy,
+      onSelected: controller.selectSort,
+      itemBuilder: (context) => [
+        for (final s in BlokSortBy.values)
+          PopupMenuItem<BlokSortBy>(
+            value: s,
+            child: Row(
+              children: [
+                Icon(
+                  controller.sortBy == s
+                      ? Icons.check_circle_rounded
+                      : Icons.circle_outlined,
+                  size: 18,
+                  color: controller.sortBy == s ? scheme.primary : null,
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  s.label,
+                  style: TextStyle(
+                    fontWeight: controller.sortBy == s
+                        ? FontWeight.bold
+                        : FontWeight.normal,
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+      child: Container(
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: isCustomSort ? scheme.secondaryContainer : null,
+          border: Border.all(
+            color: isCustomSort ? scheme.secondary : scheme.outline,
+          ),
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.sort_rounded,
+              size: 20,
+              color: isCustomSort ? scheme.onSecondaryContainer : null,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// SUB-WIDGET TERENKAPSULASI: TABEL DATA DHKP + PAGINASI
+// ============================================================================
+
+class _BlokCatatanDataTable extends StatelessWidget {
+  final GlobalKey tableAreaKey;
+  final BlokCatatanPageSlice pageSlice;
+  final ScrollController verticalScrollController;
+  final ScrollController horizontalScrollController;
+  final File? Function(BlokRecord record) resolvePhotoSync;
+  final ValueChanged<BlokRecord> onPhotoTap;
+  final ValueChanged<BlokRecord> onRincianTap;
+  final ValueChanged<BlokRecord> onCetakBuktiTap;
+  final ValueChanged<BlokRecord> onStatusBayarTap;
+  final ValueChanged<BlokRecord> onKalkulatorTap;
+  final ValueChanged<BlokRecord> onEditCatatanTap;
+  final ValueChanged<BlokRecord> onCelenganTap;
+  final ValueChanged<int> onPageChanged;
+  final ValueChanged<int> onRowsPerPageChanged;
+
+  const _BlokCatatanDataTable({
+    required this.tableAreaKey,
+    required this.pageSlice,
+    required this.verticalScrollController,
+    required this.horizontalScrollController,
+    required this.resolvePhotoSync,
+    required this.onPhotoTap,
+    required this.onRincianTap,
+    required this.onCetakBuktiTap,
+    required this.onStatusBayarTap,
+    required this.onKalkulatorTap,
+    required this.onEditCatatanTap,
+    required this.onCelenganTap,
+    required this.onPageChanged,
+    required this.onRowsPerPageChanged,
+  });
+
+  static const List<DataColumn> _columns = [
+    DataColumn(label: Text('No')),
+    DataColumn(label: Text('Nama WP')),
+    DataColumn(label: Text('NOP / Blok')),
+    DataColumn(label: Text('Tahun Pajak')),
+    DataColumn(label: Text('Pokok / Ketetapan')),
+    DataColumn(label: Text('Status Bayar')),
+    DataColumn(label: Text('Gambar')),
+    DataColumn(label: Text('Aksi')),
+    DataColumn(label: Text('Catatan')),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    if (pageSlice.totalRecords == 0) {
+      return const Center(child: Text('Tidak ada data untuk filter ini.'));
+    }
+
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Column(
+      key: tableAreaKey,
+      children: [
+        Expanded(
+          child: Scrollbar(
+            controller: verticalScrollController,
+            thumbVisibility: true,
+            interactive: true,
+            notificationPredicate: (notif) =>
+                notif.metrics.axis == Axis.vertical,
+            child: Scrollbar(
+              controller: horizontalScrollController,
+              thumbVisibility: true,
+              trackVisibility: true,
+              interactive: true,
+              scrollbarOrientation: ScrollbarOrientation.bottom,
+              notificationPredicate: (notif) =>
+                  notif.metrics.axis == Axis.horizontal,
+              child: SingleChildScrollView(
+                controller: horizontalScrollController,
+                scrollDirection: Axis.horizontal,
+                physics: const AlwaysScrollableScrollPhysics(),
+                child: SingleChildScrollView(
+                  controller: verticalScrollController,
+                  scrollDirection: Axis.vertical,
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  child: DataTable(
+                    columnSpacing: 18,
+                    horizontalMargin: 12,
+                    columns: _columns,
+                    rows: [
+                      for (var i = 0; i < pageSlice.records.length; i++)
+                        _buildDataRow(
+                          rowNumber: pageSlice.startIndex + i + 1,
+                          record: pageSlice.records[i],
+                          isDark: isDark,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        BlokCatatanPaginationBar(
+          startIndex: pageSlice.startIndex,
+          endIndex: pageSlice.endIndex,
+          totalRecords: pageSlice.totalRecords,
+          safePage: pageSlice.safePage,
+          totalPages: pageSlice.totalPages,
+          rowsPerPage: pageSlice.rowsPerPage,
+          onPageChanged: onPageChanged,
+          onRowsPerPageChanged: onRowsPerPageChanged,
+        ),
+      ],
+    );
+  }
+
+  DataRow _buildDataRow({
+    required int rowNumber,
+    required BlokRecord record,
+    required bool isDark,
+  }) {
+    return DataRow(
+      color: WidgetStateProperty.resolveWith<Color?>((_) {
+        if (!record.isTargetPemda) return null;
+        return isDark
+            ? Colors.red.shade900.withValues(alpha: 0.38)
+            : Colors.red.shade100.withValues(alpha: 0.65);
+      }),
+      cells: [
+        DataCell(
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('$rowNumber'),
+              if (record.isTargetPemda) ...[
+                const SizedBox(width: 4),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 1,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.red.shade700,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: const Text(
+                    'PEMDA',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 9,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        DataCell(
+          Text(
+            record.namaWajibPajak,
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+        ),
+        DataCell(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(
+                record.nop,
+                style: const TextStyle(fontWeight: FontWeight.w500),
+              ),
+              Text(
+                'Blok ${record.blok} No ${record.wilayah}',
+                style: const TextStyle(fontSize: 11, color: Colors.grey),
+              ),
+            ],
+          ),
+        ),
+        DataCell(Text(record.tahunBayar)),
+        DataCell(Text(record.formattedJumlahPbb)),
+        DataCell(DhkpStatusBadge(record: record)),
+        DataCell(_buildPhotoCell(record)),
+        DataCell(_buildActionCell(record)),
+        DataCell(_buildCatatanCell(record)),
+      ],
+    );
+  }
+
+  Widget _buildPhotoCell(BlokRecord record) {
+    final photo = resolvePhotoSync(record);
+    final hasPhoto = photo != null;
+    return InkWell(
+      onTap: () => onPhotoTap(record),
+      borderRadius: BorderRadius.circular(20),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Tooltip(
+          message: hasPhoto
+              ? 'Klik untuk perbesar / ganti foto'
+              : 'Klik untuk unggah foto',
+          child: CircleAvatar(
+            radius: 18,
+            backgroundColor: hasPhoto
+                ? Colors.teal.shade100
+                : Colors.grey.shade200,
+            backgroundImage: hasPhoto ? FileImage(photo) : null,
+            child: hasPhoto
+                ? null
+                : Icon(
+                    Icons.add_a_photo_outlined,
+                    size: 16,
+                    color: Colors.grey.shade600,
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildActionCell(BlokRecord record) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(
+          onPressed: () => onRincianTap(record),
+          icon: const Icon(Icons.receipt_long, color: Colors.blue),
+          tooltip: 'Rincian Objek & Pembayaran',
+        ),
+        if (record.isPaid)
+          IconButton(
+            onPressed: () => onCetakBuktiTap(record),
+            icon: const Icon(Icons.picture_as_pdf, color: Colors.green),
+            tooltip: 'Cetak Bukti Bayar',
+          )
+        else
+          IconButton(
+            onPressed: () => onStatusBayarTap(record),
+            icon: const Icon(Icons.fact_check_outlined, color: Colors.teal),
+            tooltip: 'Cek Status Bayar (Update jika Lunas)',
+          ),
+        IconButton(
+          onPressed: () => onKalkulatorTap(record),
+          icon: const Icon(Icons.calculate_outlined, color: Colors.deepPurple),
+          tooltip: 'Kalkulator Denda, Cicilan & AJB',
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCatatanCell(BlokRecord record) {
+    final cleanCatatan = PbbTabunganHelper.cleanCatatan(record.catatan);
+    final hasCatatan = cleanCatatan.isNotEmpty;
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(
+          onPressed: () => onEditCatatanTap(record),
+          icon: Icon(
+            hasCatatan ? Icons.edit_note : Icons.description_outlined,
+            color: hasCatatan ? Colors.amber.shade800 : Colors.grey.shade600,
+          ),
+          tooltip: hasCatatan
+              ? 'Catatan: $cleanCatatan'
+              : 'Tambah Catatan Petugas',
+        ),
+        DhkpRowCelenganButton(
+          record: record,
+          onPressed: () => onCelenganTap(record),
+        ),
+      ],
     );
   }
 }

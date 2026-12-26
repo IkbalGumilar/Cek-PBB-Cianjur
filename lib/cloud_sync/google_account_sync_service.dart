@@ -8,6 +8,7 @@ import 'package:flutter/painting.dart';
 import '../base_preferences_store.dart';
 import '../blok_backup_scheduler.dart';
 import '../theme_controller.dart';
+import 'google_account_store.dart';
 import 'google_drive_service.dart';
 
 /// Layanan sinkronisasi data tersembunyi akun Google (`appDataFolder`):
@@ -16,7 +17,12 @@ import 'google_drive_service.dart';
 /// 2. `app_preferences.json`: Preferensi aplikasi lintas perangkat (Tema & Jadwal Backup;
 ///    wilayah tetap mengikuti berkas DHKP yang terpasang).
 class GoogleAccountSyncService extends BasePreferencesStore {
-  GoogleAccountSyncService._();
+  GoogleAccountSyncService._({
+    CloudDriveClient? driveClient,
+    GoogleAccountStore? accountStore,
+  }) : _driveClient = driveClient ?? GoogleDriveService.instance,
+       _accountStore = accountStore ?? GoogleAccountStore.instance;
+
   static final instance = GoogleAccountSyncService._();
 
   static const String backupMasterKeyFileName = 'backup_master_key.json';
@@ -28,8 +34,14 @@ class GoogleAccountSyncService extends BasePreferencesStore {
   static const String _prefsUpdatedAtKey = 'google_sync_prefs_updated_at_ms';
   static const int _schemaVersion = 1;
 
+  final CloudDriveClient _driveClient;
+  final GoogleAccountStore _accountStore;
+
   bool _isApplyingCloudPreferences = false;
   Future<String?>? _pendingMasterKeyFuture;
+
+  Future<bool> _hasConnectedAccount() async =>
+      (await _accountStore.getGoogleAccount()).isNotEmpty;
 
   /// Menghasilkan kunci acak 256-bit (32 byte, Base64URL tanpa padding)
   /// menggunakan CSPRNG [Random.secure].
@@ -48,21 +60,10 @@ class GoogleAccountSyncService extends BasePreferencesStore {
   }
 
   /// Menghapus cache Master Key lokal (dipanggil saat Sign Out akun Google).
-  /// Kunci di `appDataFolder` akun Google tetap aman untuk login berikutnya.
-  Future<void> clearLocalBackupMasterKey() async {
-    await deleteSecureOnly(_secureMasterKeyKey);
-  }
+  Future<void> clearLocalBackupMasterKey() =>
+      deleteSecureOnly(_secureMasterKeyKey);
 
   /// Mengambil atau membuat Master Key 256-bit untuk akun Google aktif.
-  ///
-  /// - Jika akun Google belum terhubung: mengembalikan `null` (cadangan lokal
-  ///   non-Google tetap berjalan seperti biasa).
-  /// - Jika akun Google terhubung & [allowCloudSync] aktif:
-  ///   1. Cek `backup_master_key.json` di `appDataFolder` (sumber utama lintas perangkat).
-  ///   2. Jika ada di cloud $\rightarrow$ sinkronkan ke `FlutterSecureStorage` lokal.
-  ///   3. Jika belum ada di cloud tapi ada di lokal $\rightarrow$ unggah ke cloud (self-healing).
-  ///   4. Jika belum ada di keduanya $\rightarrow$ buat kunci baru 256-bit, simpan lokal & cloud.
-  /// - Jika sedang offline: tetap mengembalikan cache kunci dari `FlutterSecureStorage`.
   Future<String?> getOrCreateBackupMasterKey({bool allowCloudSync = true}) {
     final existing = _pendingMasterKeyFuture;
     if (existing != null) return existing;
@@ -77,18 +78,13 @@ class GoogleAccountSyncService extends BasePreferencesStore {
   Future<String?> _resolveBackupMasterKey({
     required bool allowCloudSync,
   }) async {
-    final account = await BlokBackupScheduler.instance.getGoogleAccount();
-    if (account.isEmpty) {
-      return null;
-    }
+    if (!await _hasConnectedAccount()) return null;
 
     final localKey = await getLocalBackupMasterKey();
-    if (!allowCloudSync) {
-      return localKey;
-    }
+    if (!allowCloudSync) return localKey;
 
     try {
-      final cloudJson = await GoogleDriveService.instance.readAppDataJson(
+      final cloudJson = await _driveClient.readAppDataJson(
         backupMasterKeyFileName,
       );
       final cloudKey = (cloudJson?['masterKey'] as String?)?.trim() ?? '';
@@ -100,33 +96,31 @@ class GoogleAccountSyncService extends BasePreferencesStore {
       }
 
       if (localKey != null && localKey.length >= 32) {
-        await GoogleDriveService.instance.writeAppDataJson(
-          backupMasterKeyFileName,
-          <String, dynamic>{
-            'schemaVersion': _schemaVersion,
-            'masterKey': localKey,
-            'updatedAt': DateTime.now().toUtc().toIso8601String(),
-          },
-        );
+        await _writeMasterKeyToCloud(localKey, timestampField: 'updatedAt');
         return localKey;
       }
 
       final freshKey = generateMasterKey();
       await writeSecureOnly(_secureMasterKeyKey, freshKey);
-      await GoogleDriveService.instance.writeAppDataJson(
-        backupMasterKeyFileName,
-        <String, dynamic>{
-          'schemaVersion': _schemaVersion,
-          'masterKey': freshKey,
-          'createdAt': DateTime.now().toUtc().toIso8601String(),
-        },
-      );
+      await _writeMasterKeyToCloud(freshKey, timestampField: 'createdAt');
       return freshKey;
     } catch (e) {
       debugPrint('GoogleAccountSyncService master key sync error: $e');
       return localKey;
     }
   }
+
+  Future<void> _writeMasterKeyToCloud(
+    String masterKey, {
+    required String timestampField,
+  }) => _driveClient.writeAppDataJson(
+    backupMasterKeyFileName,
+    <String, dynamic>{
+      'schemaVersion': _schemaVersion,
+      'masterKey': masterKey,
+      timestampField: DateTime.now().toUtc().toIso8601String(),
+    },
+  );
 
   /// Mencatat waktu perubahan preferensi lokal terbaru (ms sejak epoch UTC).
   Future<int> touchLocalPreferencesTimestamp() async {
@@ -136,27 +130,28 @@ class GoogleAccountSyncService extends BasePreferencesStore {
   }
 
   @visibleForTesting
-  Future<void> resetPreferencesTimestampForTesting() async {
-    await setInt(_prefsUpdatedAtKey, 0);
-  }
+  Future<void> resetPreferencesTimestampForTesting() =>
+      setInt(_prefsUpdatedAtKey, 0);
 
-  Future<int> _getLocalPreferencesTimestamp() async {
-    return (await getInt(_prefsUpdatedAtKey)) ?? 0;
-  }
+  Future<int> _getLocalPreferencesTimestamp() async =>
+      (await getInt(_prefsUpdatedAtKey)) ?? 0;
 
-  /// Membangun payload JSON `app_preferences.json` dari pengaturan lokal saat ini
-  /// (Tema & Preferensi Pencadangan — tidak menyertakan Wilayah DHKP).
+  /// Membangun payload JSON `app_preferences.json` dari pengaturan lokal saat ini.
   Future<Map<String, dynamic>> buildLocalPreferencesPayload({
     int? updatedAtMs,
   }) async {
     final ts = updatedAtMs ?? await _getLocalPreferencesTimestamp();
-    final effectiveTs = ts > 0 ? ts : DateTime.now().toUtc().millisecondsSinceEpoch;
+    final effectiveTs = ts > 0
+        ? ts
+        : DateTime.now().toUtc().millisecondsSinceEpoch;
 
     final themeState = ThemeController.current?.value;
-    final modeName = themeState?.mode.name ??
+    final modeName =
+        themeState?.mode.name ??
         (await getString('theme_mode')) ??
         AppThemeMode.system.name;
-    final accentColor = themeState?.accentColor.toARGB32() ??
+    final accentColor =
+        themeState?.accentColor.toARGB32() ??
         (await getInt('theme_accent_color')) ??
         ThemeController.defaultAccentColor.toARGB32();
     final useMaterialYou =
@@ -171,9 +166,7 @@ class GoogleAccountSyncService extends BasePreferencesStore {
     if (rawContacts != null && rawContacts.isNotEmpty) {
       try {
         final decoded = jsonDecode(rawContacts);
-        if (decoded is List) {
-          emergencyContacts = decoded;
-        }
+        if (decoded is List) emergencyContacts = decoded;
       } catch (_) {}
     }
 
@@ -204,71 +197,17 @@ class GoogleAccountSyncService extends BasePreferencesStore {
     try {
       final themeMap = payload['theme'];
       if (themeMap is Map) {
-        final modeStr = themeMap['mode'] as String?;
-        final accentInt = (themeMap['accentColor'] as num?)?.toInt();
-        final materialYou = themeMap['useMaterialYou'] as bool?;
-
-        final controller = ThemeController.current;
-        if (controller != null) {
-          if (modeStr != null) {
-            final parsedMode = AppThemeMode.values.firstWhere(
-              (m) => m.name == modeStr,
-              orElse: () => AppThemeMode.system,
-            );
-            await controller.setMode(parsedMode, syncCloud: false);
-          }
-          if (accentInt != null) {
-            await controller.setAccentColor(
-              Color(accentInt),
-              saveToPrefs: true,
-              syncCloud: false,
-            );
-          }
-          if (materialYou != null) {
-            await controller.setUseMaterialYou(materialYou, syncCloud: false);
-          }
-        } else {
-          if (modeStr != null) await setString('theme_mode', modeStr);
-          if (accentInt != null) await setInt('theme_accent_color', accentInt);
-          if (materialYou != null) {
-            await setBool('theme_material_you', materialYou);
-          }
-        }
+        await _applyThemePreferences(themeMap);
       }
 
       final backupMap = payload['backup'];
       if (backupMap is Map) {
-        final freq = (backupMap['frequencyDays'] as num?)?.toInt();
-        final overCell = backupMap['overCellular'] as bool?;
-        if (freq != null) {
-          await BlokBackupScheduler.instance.setFrequencyDays(
-            freq,
-            syncCloud: false,
-          );
-        }
-        if (overCell != null) {
-          await BlokBackupScheduler.instance.setOverCellular(
-            overCell,
-            syncCloud: false,
-          );
-        }
+        await _applyBackupPreferences(backupMap);
       }
 
       final rawEmergencyContacts = payload['emergencyContacts'];
       if (rawEmergencyContacts is List) {
-        final validContacts = rawEmergencyContacts
-            .whereType<Map>()
-            .map((e) => e.map((k, v) => MapEntry(k.toString(), v)))
-            .where(
-              (m) =>
-                  (m['name']?.toString().trim().isNotEmpty ?? false) &&
-                  (m['phone']?.toString().trim().isNotEmpty ?? false),
-            )
-            .toList();
-        await setString(
-          customEmergencyContactsPrefsKey,
-          jsonEncode(validContacts),
-        );
+        await _applyEmergencyContacts(rawEmergencyContacts);
       }
 
       final cloudTs = _extractTimestampMs(payload);
@@ -278,6 +217,71 @@ class GoogleAccountSyncService extends BasePreferencesStore {
     } finally {
       _isApplyingCloudPreferences = false;
     }
+  }
+
+  Future<void> _applyThemePreferences(Map<dynamic, dynamic> themeMap) async {
+    final modeStr = themeMap['mode'] as String?;
+    final accentInt = (themeMap['accentColor'] as num?)?.toInt();
+    final materialYou = themeMap['useMaterialYou'] as bool?;
+
+    final controller = ThemeController.current;
+    if (controller != null) {
+      if (modeStr != null) {
+        final parsedMode = AppThemeMode.values.firstWhere(
+          (m) => m.name == modeStr,
+          orElse: () => AppThemeMode.system,
+        );
+        await controller.setMode(parsedMode, syncCloud: false);
+      }
+      if (accentInt != null) {
+        await controller.setAccentColor(
+          Color(accentInt),
+          saveToPrefs: true,
+          syncCloud: false,
+        );
+      }
+      if (materialYou != null) {
+        await controller.setUseMaterialYou(materialYou, syncCloud: false);
+      }
+      return;
+    }
+
+    if (modeStr != null) await setString('theme_mode', modeStr);
+    if (accentInt != null) await setInt('theme_accent_color', accentInt);
+    if (materialYou != null) await setBool('theme_material_you', materialYou);
+  }
+
+  Future<void> _applyBackupPreferences(Map<dynamic, dynamic> backupMap) async {
+    final freq = (backupMap['frequencyDays'] as num?)?.toInt();
+    final overCell = backupMap['overCellular'] as bool?;
+    if (freq != null) {
+      await BlokBackupScheduler.instance.setFrequencyDays(
+        freq,
+        syncCloud: false,
+      );
+    }
+    if (overCell != null) {
+      await BlokBackupScheduler.instance.setOverCellular(
+        overCell,
+        syncCloud: false,
+      );
+    }
+  }
+
+  Future<void> _applyEmergencyContacts(List<dynamic> rawContacts) async {
+    final validContacts = rawContacts
+        .whereType<Map>()
+        .map((e) => e.map((k, v) => MapEntry(k.toString(), v)))
+        .where(
+          (m) =>
+              (m['name']?.toString().trim().isNotEmpty ?? false) &&
+              (m['phone']?.toString().trim().isNotEmpty ?? false),
+        )
+        .toList();
+    await setString(
+      customEmergencyContactsPrefsKey,
+      jsonEncode(validContacts),
+    );
   }
 
   static int _extractTimestampMs(Map<String, dynamic> payload) {
@@ -293,12 +297,11 @@ class GoogleAccountSyncService extends BasePreferencesStore {
   /// Mengunggah preferensi lokal saat ini ke `appDataFolder` secara aman (non-blocking).
   Future<bool> pushPreferencesToCloud() async {
     if (_isApplyingCloudPreferences) return false;
-    final account = await BlokBackupScheduler.instance.getGoogleAccount();
-    if (account.isEmpty) return false;
+    if (!await _hasConnectedAccount()) return false;
     try {
       final ts = await touchLocalPreferencesTimestamp();
       final payload = await buildLocalPreferencesPayload(updatedAtMs: ts);
-      return await GoogleDriveService.instance.writeAppDataJson(
+      return await _driveClient.writeAppDataJson(
         appPreferencesFileName,
         payload,
       );
@@ -310,30 +313,23 @@ class GoogleAccountSyncService extends BasePreferencesStore {
 
   /// Menyinkronkan preferensi antara lokal dan cloud berdasarkan timestamp terbaru.
   Future<void> syncPreferences() async {
-    final account = await BlokBackupScheduler.instance.getGoogleAccount();
-    if (account.isEmpty) return;
+    if (!await _hasConnectedAccount()) return;
 
     try {
-      final cloudJson = await GoogleDriveService.instance.readAppDataJson(
+      final cloudJson = await _driveClient.readAppDataJson(
         appPreferencesFileName,
       );
       final localTs = await _getLocalPreferencesTimestamp();
 
-      if (cloudJson != null) {
-        final cloudTs = _extractTimestampMs(cloudJson);
-        if (cloudTs > localTs) {
-          await applyPreferencesPayload(cloudJson);
-          return;
-        }
+      if (cloudJson != null && _extractTimestampMs(cloudJson) > localTs) {
+        await applyPreferencesPayload(cloudJson);
+        return;
       }
 
       final payload = await buildLocalPreferencesPayload(
         updatedAtMs: localTs > 0 ? localTs : null,
       );
-      await GoogleDriveService.instance.writeAppDataJson(
-        appPreferencesFileName,
-        payload,
-      );
+      await _driveClient.writeAppDataJson(appPreferencesFileName, payload);
     } catch (e) {
       debugPrint('GoogleAccountSyncService syncPreferences error: $e');
     }

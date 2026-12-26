@@ -5,6 +5,7 @@ import 'feature_tour/feature_tour.dart';
 import 'kelola_anggota_screen.dart';
 import 'monitoring/monitoring_form_fields.dart';
 import 'settings_screen.dart';
+import 'staff_portal/kolektif_action_helper.dart';
 import 'staff_portal/kolektif_group_dialogs.dart';
 import 'staff_portal_client.dart';
 import 'theme_controller.dart';
@@ -83,21 +84,8 @@ class _PembayaranKolektifScreenState extends State<PembayaranKolektifScreen> {
     ('11', 'November'),
     ('12', 'Desember'),
   ];
-  static const _statusOptions = [
-    ('', 'Semua'),
-    ('0', 'Draft'),
-    ('1', 'Siap Dibayar'),
-    ('2', 'Sudah Dibayar'),
-    ('99', 'Kedaluwarsa'),
-  ];
 
-  static String _labelStatus(String code) => switch (code) {
-    '0' => 'Draft',
-    '1' => 'Siap Dibayar',
-    '2' => 'Sudah Dibayar',
-    '99' => 'Kedaluwarsa',
-    _ => code.isEmpty ? '-' : code,
-  };
+  void _setAksiBerjalan(bool value) => setState(() => _aksiBerjalan = value);
 
   @override
   void initState() {
@@ -219,9 +207,11 @@ class _PembayaranKolektifScreenState extends State<PembayaranKolektifScreen> {
         options.errorMessage != null ||
         options.kelurahan.isEmpty ||
         !options.bisaTambah) {
-      _tampilkanPesan(
-        'Belum bisa menambah grup',
-        options?.errorMessage ??
+      KolektifActionHelper.showInfoDialog(
+        context,
+        title: 'Belum bisa menambah grup',
+        message:
+            options?.errorMessage ??
             'Halaman Pembayaran Kolektif di server tidak terbaca seperti biasanya, jadi tombol ini '
                 'dimatikan supaya tidak ada perintah yang salah terkirim. Coba buka ulang menu ini; '
                 'kalau masih sama, kemungkinan halaman di servernya berubah.',
@@ -238,11 +228,12 @@ class _PembayaranKolektifScreenState extends State<PembayaranKolektifScreen> {
     final kelurahan = options.kelurahan.firstWhere(
       (k) => k.code == isian.kelurahanCode,
     );
-    final lanjut = await _konfirmasi(
-      judul: 'Buat grup ini sekarang?',
-      peringatan:
+    final hasil = await KolektifActionHelper.confirmAndExecute(
+      context,
+      confirmTitle: 'Buat grup ini sekarang?',
+      confirmWarning:
           'Grup akan dibuat di sistem resmi Bapenda dan tercatat permanen di sana.',
-      rincian: {
+      confirmDetails: {
         'Nama Grup': isian.namaGroup,
         'Keterangan': isian.keterangan,
         'Kolektor': isian.namaKolektor,
@@ -253,47 +244,25 @@ class _PembayaranKolektifScreenState extends State<PembayaranKolektifScreen> {
         'Kelurahan':
             '${rapikanNamaWilayah(kelurahan.name)} (${kelurahan.code})',
       },
-      labelAksi: 'Simpan',
-      warnaAksi: null,
-    );
-    if (lanjut != true || !mounted) return;
-
-    setState(() => _aksiBerjalan = true);
-    KolektifActionResult hasil;
-    try {
-      hasil = await widget.client.createKolektifGroup(
+      actionLabel: 'Simpan',
+      onBusyChanged: _setAksiBerjalan,
+      action: () => widget.client.createKolektifGroup(
         namaGroup: isian.namaGroup,
         keterangan: isian.keterangan,
         namaKolektor: isian.namaKolektor,
         noHpKolektor: isian.noHpKolektor,
         kecamatanCode: options.kecamatanCode,
         kelurahanCode: isian.kelurahanCode,
-      );
-    } catch (e) {
-      // Request sudah telanjur dikirim — tidak boleh dilaporkan sebagai
-      // "gagal" begitu saja, karena bisa jadi server sudah membuat grupnya
-      // dan yang putus cuma jawabannya.
-      hasil = KolektifActionResult(
-        success: false,
-        message:
-            'Koneksi terputus saat menunggu jawaban sistem, jadi hasilnya belum pasti. '
-            'Periksa dulu daftar grup di bawah sebelum mencoba lagi.\n\n'
-            '${friendlyErrorMessage(e)}',
-      );
-    } finally {
-      if (mounted) setState(() => _aksiBerjalan = false);
-    }
-
-    if (!mounted) return;
-    if (hasil.success) {
-      _tampilkanSnack('Grup "${isian.namaGroup}" berhasil dibuat.');
-    } else {
-      _tampilkanPesan(
-        'Grup tidak jadi dibuat',
-        hasil.message ?? 'Permintaan ditolak tanpa keterangan.',
-      );
-    }
-    await _muat();
+      ),
+      failureTitle: 'Grup tidak jadi dibuat',
+      fallbackFailureMessage: 'Permintaan ditolak tanpa keterangan.',
+      networkUncertainMessage:
+          'Koneksi terputus saat menunggu jawaban sistem, jadi hasilnya belum pasti. '
+          'Periksa dulu daftar grup di bawah sebelum mencoba lagi.',
+      successSnackMessage: (_) =>
+          'Grup "${isian.namaGroup}" berhasil dibuat.',
+    );
+    if (hasil != null && mounted) await _muat();
   }
 
   /// Aksi per-grup dikumpulkan di sini, bukan sebagai ikon di kolom "Aksi".
@@ -303,9 +272,11 @@ class _PembayaranKolektifScreenState extends State<PembayaranKolektifScreen> {
   /// pun posisi geseran tabelnya.
   void _aksiGrup(KolektifGroup group) {
     if (group.id.isEmpty) {
-      _tampilkanPesan(
-        'Grup ini tidak bisa dibuka',
-        'Nomor grup tidak terbaca dari daftar, jadi tidak ada aksi yang bisa dijalankan untuk baris ini.',
+      KolektifActionHelper.showInfoDialog(
+        context,
+        title: 'Grup ini tidak bisa dibuka',
+        message:
+            'Nomor grup tidak terbaca dari daftar, jadi tidak ada aksi yang bisa dijalankan untuk baris ini.',
       );
       return;
     }
@@ -329,7 +300,7 @@ class _PembayaranKolektifScreenState extends State<PembayaranKolektifScreen> {
               leading: const Icon(Icons.people_outline),
               title: const Text('Kelola Anggota'),
               subtitle: Text(
-                group.statusCode == '0'
+                group.isDraft
                     ? 'Tambah atau keluarkan NOP warga dari grup ini'
                     : 'Hanya bisa dilihat — grup tidak berstatus Draft',
               ),
@@ -407,9 +378,11 @@ class _PembayaranKolektifScreenState extends State<PembayaranKolektifScreen> {
     if (options == null ||
         options.errorMessage != null ||
         !options.bisaTambah) {
-      _tampilkanPesan(
-        'Belum bisa mengubah grup',
-        options?.errorMessage ??
+      KolektifActionHelper.showInfoDialog(
+        context,
+        title: 'Belum bisa mengubah grup',
+        message:
+            options?.errorMessage ??
             'Halaman Pembayaran Kolektif sedang tidak terbaca seperti biasanya, jadi aksi ini '
                 'dimatikan sementara. Coba buka ulang menu ini.',
       );
@@ -422,25 +395,20 @@ class _PembayaranKolektifScreenState extends State<PembayaranKolektifScreen> {
     );
     if (isian == null || !mounted) return;
 
-    final lanjut = await _konfirmasi(
-      judul: 'Simpan perubahan grup?',
-      peringatan:
+    final hasil = await KolektifActionHelper.confirmAndExecute(
+      context,
+      confirmTitle: 'Simpan perubahan grup?',
+      confirmWarning:
           'Data grup di sistem Bapenda akan diganti dengan isian di bawah.',
-      rincian: {
+      confirmDetails: {
         'Nama Grup': isian.namaGroup,
         'Keterangan': isian.keterangan,
         'Kolektor': isian.namaKolektor,
         'No HP Kolektor': isian.noHpKolektor,
       },
-      labelAksi: 'Simpan',
-      warnaAksi: null,
-    );
-    if (lanjut != true || !mounted) return;
-
-    setState(() => _aksiBerjalan = true);
-    KolektifActionResult hasil;
-    try {
-      hasil = await widget.client.updateKolektifGroup(
+      actionLabel: 'Simpan',
+      onBusyChanged: _setAksiBerjalan,
+      action: () => widget.client.updateKolektifGroup(
         editGroupId: group.id,
         namaGroup: isian.namaGroup,
         keterangan: isian.keterangan,
@@ -448,29 +416,16 @@ class _PembayaranKolektifScreenState extends State<PembayaranKolektifScreen> {
         noHpKolektor: isian.noHpKolektor,
         kecamatanCode: options.kecamatanCode,
         kelurahanCode: isian.kelurahanCode,
-      );
-    } catch (e) {
-      hasil = KolektifActionResult(
-        success: false,
-        message:
-            'Koneksi terputus saat menunggu jawaban sistem, jadi hasilnya belum pasti. '
-            'Periksa dulu daftar grup di bawah sebelum mencoba lagi.\n\n'
-            '${friendlyErrorMessage(e)}',
-      );
-    } finally {
-      if (mounted) setState(() => _aksiBerjalan = false);
-    }
-
-    if (!mounted) return;
-    if (hasil.success) {
-      _tampilkanSnack('Perubahan grup "${isian.namaGroup}" tersimpan.');
-    } else {
-      _tampilkanPesan(
-        'Perubahan tidak tersimpan',
-        hasil.message ?? 'Permintaan ditolak tanpa keterangan.',
-      );
-    }
-    await _muat();
+      ),
+      failureTitle: 'Perubahan tidak tersimpan',
+      fallbackFailureMessage: 'Permintaan ditolak tanpa keterangan.',
+      networkUncertainMessage:
+          'Koneksi terputus saat menunggu jawaban sistem, jadi hasilnya belum pasti. '
+          'Periksa dulu daftar grup di bawah sebelum mencoba lagi.',
+      successSnackMessage: (_) =>
+          'Perubahan grup "${isian.namaGroup}" tersimpan.',
+    );
+    if (hasil != null && mounted) await _muat();
   }
 
   Future<void> _cetakSuratPengantar(KolektifGroup group) async {
@@ -485,12 +440,17 @@ class _PembayaranKolektifScreenState extends State<PembayaranKolektifScreen> {
       );
     } on StateError catch (e) {
       if (!mounted) return;
-      _tampilkanPesan('Surat pengantar tidak bisa dibuka', e.message);
+      KolektifActionHelper.showInfoDialog(
+        context,
+        title: 'Surat pengantar tidak bisa dibuka',
+        message: e.message,
+      );
     } catch (e) {
       if (!mounted) return;
-      _tampilkanPesan(
-        'Surat pengantar tidak bisa dibuka',
-        friendlyErrorMessage(
+      KolektifActionHelper.showInfoDialog(
+        context,
+        title: 'Surat pengantar tidak bisa dibuka',
+        message: friendlyErrorMessage(
           e,
           fallback: 'Gagal mengambil dokumen surat pengantar. Silakan coba lagi.',
         ),
@@ -502,9 +462,11 @@ class _PembayaranKolektifScreenState extends State<PembayaranKolektifScreen> {
 
   Future<void> _hapusGroup(KolektifGroup group) async {
     if (_formOptions?.bisaHapus != true) {
-      _tampilkanPesan(
-        'Belum bisa menghapus grup',
-        'Halaman Pembayaran Kolektif sedang tidak terbaca seperti biasanya, jadi aksi hapus '
+      KolektifActionHelper.showInfoDialog(
+        context,
+        title: 'Belum bisa menghapus grup',
+        message:
+            'Halaman Pembayaran Kolektif sedang tidak terbaca seperti biasanya, jadi aksi hapus '
             'dimatikan sementara. Coba buka ulang menu ini.',
       );
       return;
@@ -516,133 +478,35 @@ class _PembayaranKolektifScreenState extends State<PembayaranKolektifScreen> {
     );
     if (alasan == null || !mounted) return;
 
-    final lanjut = await _konfirmasi(
-      judul: 'Hapus grup ini sekarang?',
-      peringatan:
+    final hasil = await KolektifActionHelper.confirmAndExecute(
+      context,
+      confirmTitle: 'Hapus grup ini sekarang?',
+      confirmWarning:
           'Penghapusan tidak bisa dibatalkan. Nama grup, alasan penghapusan, dan nama akun Anda '
           'akan tercatat di riwayat penghapusan sistem Bapenda.',
-      rincian: {
+      confirmDetails: {
         'Nama Grup': group.namaGroup,
         'Kolektor': group.namaKolektor,
         'Anggota': group.anggota,
-        'Status': _labelStatus(group.statusCode),
+        'Status': group.statusLabel,
         'Alasan': alasan,
       },
-      labelAksi: 'Hapus Grup',
-      warnaAksi: Theme.of(context).colorScheme.error,
-    );
-    if (lanjut != true || !mounted) return;
-
-    setState(() => _aksiBerjalan = true);
-    KolektifActionResult hasil;
-    try {
-      hasil = await widget.client.deleteKolektifGroup(
+      actionLabel: 'Hapus Grup',
+      actionColor: Theme.of(context).colorScheme.error,
+      onBusyChanged: _setAksiBerjalan,
+      action: () => widget.client.deleteKolektifGroup(
         groupId: group.id,
         alasan: alasan,
-      );
-    } catch (e) {
-      hasil = KolektifActionResult(
-        success: false,
-        message:
-            'Koneksi terputus saat menunggu jawaban sistem, jadi hasilnya belum pasti. '
-            'Periksa dulu daftar grup di bawah sebelum mencoba lagi.\n\n'
-            '${friendlyErrorMessage(e)}',
-      );
-    } finally {
-      if (mounted) setState(() => _aksiBerjalan = false);
-    }
-
-    if (!mounted) return;
-    if (hasil.success) {
-      _tampilkanSnack('Grup "${group.namaGroup}" berhasil dihapus.');
-    } else {
-      _tampilkanPesan(
-        'Grup tidak jadi dihapus',
-        hasil.message ?? 'Permintaan ditolak tanpa keterangan.',
-      );
-    }
-    await _muat();
-  }
-
-  Future<bool?> _konfirmasi({
-    required String judul,
-    required String peringatan,
-    required Map<String, String> rincian,
-    required String labelAksi,
-    required Color? warnaAksi,
-  }) {
-    return showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(judul),
-        content: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                peringatan,
-                style: const TextStyle(fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 16),
-              for (final entry in rincian.entries)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SizedBox(
-                        width: 116,
-                        child: Text(
-                          entry.key,
-                          style: const TextStyle(color: Colors.grey),
-                        ),
-                      ),
-                      Expanded(
-                        child: Text(entry.value.isEmpty ? '-' : entry.value),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Batal'),
-          ),
-          FilledButton(
-            style: warnaAksi == null
-                ? null
-                : FilledButton.styleFrom(backgroundColor: warnaAksi),
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text(labelAksi),
-          ),
-        ],
       ),
+      failureTitle: 'Grup tidak jadi dihapus',
+      fallbackFailureMessage: 'Permintaan ditolak tanpa keterangan.',
+      networkUncertainMessage:
+          'Koneksi terputus saat menunggu jawaban sistem, jadi hasilnya belum pasti. '
+          'Periksa dulu daftar grup di bawah sebelum mencoba lagi.',
+      successSnackMessage: (_) =>
+          'Grup "${group.namaGroup}" berhasil dihapus.',
     );
-  }
-
-  void _tampilkanSnack(String pesan) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(pesan)));
-  }
-
-  void _tampilkanPesan(String judul, String isi) {
-    showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(judul),
-        content: SingleChildScrollView(child: Text(isi)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Tutup'),
-          ),
-        ],
-      ),
-    );
+    if (hasil != null && mounted) await _muat();
   }
 
   @override
@@ -785,7 +649,8 @@ class _PembayaranKolektifScreenState extends State<PembayaranKolektifScreen> {
                                       border: OutlineInputBorder(),
                                     ),
                                     items: [
-                                      for (final o in _statusOptions)
+                                      for (final o
+                                          in KolektifGroup.statusFilterOptions)
                                         DropdownMenuItem(
                                           value: o.$1,
                                           child: Text(o.$2),

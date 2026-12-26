@@ -1,6 +1,7 @@
 import 'package:cookie_jar/cookie_jar.dart';
 import 'package:dio/dio.dart';
 import 'package:dio_cookie_manager/dio_cookie_manager.dart';
+import 'package:flutter/foundation.dart';
 
 /// Kelas dasar klien HTTP berbasis [Dio] dengan konfigurasi standar:
 /// - Batas waktu (timeout) terstandarisasi
@@ -40,6 +41,15 @@ abstract class BaseHttpClient {
       dio.interceptors.add(CookieManager(cookieJar!));
     }
   }
+
+  /// Nama layanan default untuk pesan kesalahan jaringan pada subclass.
+  @protected
+  String get serviceName => 'layanan';
+
+  /// Menerjemahkan [DioException] memakai [serviceName] milik klien ini.
+  @protected
+  String describeError(DioException error, {String? serviceName}) =>
+      describeNetworkError(error, serviceName: serviceName ?? this.serviceName);
 
   /// Menerjemahkan [DioException] ke pesan bahasa Indonesia yang ramah pengguna.
   static String describeNetworkError(

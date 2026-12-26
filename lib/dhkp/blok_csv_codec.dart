@@ -89,107 +89,82 @@ class BlokCsvCodec {
   }
 
   /// Membaca isi CSV database lokal `blok_data.csv` atau backup CSV legacy.
-  static List<BlokRecord> decodeDatabaseCsv(String content) {
-    if (content.trim().isEmpty) return [];
-    final rows = Csv().decode(content);
-    final records = <BlokRecord>[];
-    for (final row in rows.skip(1)) {
-      // >= 4 (bukan == 5) supaya backup lama (sebelum kolom Jumlah PBB ada)
-      // tetap bisa diimpor.
-      if (row.length < 4) continue;
-      final nop = row[1].toString().trim();
-      if (nop.length != 18) continue;
-      final tanggalBayar = row[3].toString().trim();
-      final rawStatus = row.length > 5 ? row[5].toString().trim() : '';
-      final namaFoto = row.length > 6 && row[6].toString().trim().isNotEmpty
-          ? row[6].toString().trim()
-          : null;
-      final rawTargetPemda = row.length > 7
-          ? row[7].toString().trim().toLowerCase()
-          : '';
-      final isTargetPemda = _isTruthyTargetPemda(rawTargetPemda);
-      final status = (!isTargetPemda &&
-              rawStatus.toLowerCase().contains('bermasalah'))
-          ? 'Bermasalah'
-          : ((tanggalBayar.isNotEmpty && tanggalBayar != '0')
-                ? 'Sudah Bayar'
-                : (rawStatus.isNotEmpty ? rawStatus : 'Belum Bayar'));
-      records.add(
-        BlokRecord(
-          namaWajibPajak: row[0].toString().trim(),
-          nop: nop,
-          tahunBayar: row[2].toString().trim(),
-          tanggalBayar: tanggalBayar,
-          jumlahPbb: row.length > 4
-              ? cleanNominalRupiah(row[4].toString().trim())
-              : '',
-          statusBayar: status,
-          namaFoto: namaFoto,
-          isTargetPemda: isTargetPemda,
-          catatan: _cell(row, 8),
-          luasBumi: _cell(row, 9),
-          luasBangunan: _cell(row, 10),
-          njopBumi: _cell(row, 11),
-          njopBangunan: _cell(row, 12),
-          kecamatan: _cell(row, 13),
-          kelurahan: _cell(row, 14),
-          alamatObjek: _cell(row, 15),
-          alamatWp: _cell(row, 16),
-          rtObjek: _cell(row, 17),
-        ),
-      );
-    }
-    return records;
-  }
+  static List<BlokRecord> decodeDatabaseCsv(String content) => _decodeRows(
+    content,
+    minColumns: 4,
+    stripNopNonDigits: false,
+    fallbackNamaFromNop: false,
+    fallbackYear: null,
+    inferTargetPemdaFromNominal: false,
+  );
 
   /// Membaca isi `data.csv` dari dalam arsip `.dkhp` / `.dat`.
   static List<BlokRecord> decodeArchiveCsv(
     String content, {
     String? fallbackYear,
+  }) => _decodeRows(
+    content,
+    minColumns: 2,
+    stripNopNonDigits: true,
+    fallbackNamaFromNop: true,
+    fallbackYear: fallbackYear ?? '${DateTime.now().year}',
+    inferTargetPemdaFromNominal: true,
+  );
+
+  static List<BlokRecord> _decodeRows(
+    String content, {
+    required int minColumns,
+    required bool stripNopNonDigits,
+    required bool fallbackNamaFromNop,
+    required String? fallbackYear,
+    required bool inferTargetPemdaFromNominal,
   }) {
     if (content.trim().isEmpty) return [];
-    final currentYear = fallbackYear ?? '${DateTime.now().year}';
     final rows = Csv().decode(content);
     final records = <BlokRecord>[];
 
     for (final row in rows.skip(1)) {
-      if (row.length < 2) continue;
+      if (row.length < minColumns) continue;
       final rawNop = row[1].toString().trim();
-      final nopDigits = rawNop.replaceAll(RegExp(r'[^0-9]'), '');
-      if (nopDigits.length != 18) continue;
+      final nop = stripNopNonDigits
+          ? rawNop.replaceAll(RegExp(r'[^0-9]'), '')
+          : rawNop;
+      if (nop.length != 18) continue;
 
-      final nama = row[0].toString().trim();
-      final tahun = row.length > 2 && row[2].toString().trim().isNotEmpty
-          ? row[2].toString().trim()
-          : currentYear;
-      final tanggal = _cell(row, 3);
+      final rawNama = row[0].toString().trim();
+      final nama = (fallbackNamaFromNop && rawNama.isEmpty)
+          ? 'WP ${nopBlok(nop)}/${nopWilayah(nop)}'
+          : rawNama;
+      final rawTahun = _cell(row, 2);
+      final tahunBayar = (rawTahun.isEmpty && fallbackYear != null)
+          ? fallbackYear
+          : rawTahun;
+      final tanggalBayar = _cell(row, 3);
       final pokok = _cell(row, 4);
       final rawStatus = _cell(row, 5);
-      final namaFoto = row.length > 6 && row[6].toString().trim().isNotEmpty
-          ? row[6].toString().trim()
-          : null;
-      final rawTargetPemda = row.length > 7
-          ? row[7].toString().trim().toLowerCase()
-          : '';
-      final pokokVal = parseNominalRupiah(pokok);
+      final rawFoto = _cell(row, 6);
+      final namaFoto = rawFoto.isNotEmpty ? rawFoto : null;
+      final rawTargetPemda = _cell(row, 7);
+
       final isTargetPemda =
-          _isTruthyTargetPemda(rawTargetPemda) ||
-          (rawTargetPemda.isEmpty && pokokVal >= 2000000);
-      final status = (!isTargetPemda &&
-              rawStatus.toLowerCase().contains('bermasalah'))
+          isTruthyTargetPemda(rawTargetPemda) ||
+          (inferTargetPemdaFromNominal &&
+              rawTargetPemda.isEmpty &&
+              parseNominalRupiah(pokok) >= 2000000);
+
+      final status =
+          (!isTargetPemda && rawStatus.toLowerCase().contains('bermasalah'))
           ? 'Bermasalah'
-          : ((tanggal.isNotEmpty && tanggal != '0')
+          : ((tanggalBayar.isNotEmpty && tanggalBayar != '0')
                 ? 'Sudah Bayar'
                 : (rawStatus.isNotEmpty ? rawStatus : 'Belum Bayar'));
 
       records.add(
         BlokRecord(
-          namaWajibPajak: nama.isEmpty
-              ? 'WP ${nopBlok(nopDigits)}/${nopWilayah(nopDigits)}'
-              : nama,
-          nop: nopDigits,
-          tahunBayar: tahun,
-          tanggalBayar: tanggal,
+          namaWajibPajak: nama,
+          nop: nop,
+          tahunBayar: tahunBayar,
+          tanggalBayar: tanggalBayar,
           jumlahPbb: cleanNominalRupiah(pokok),
           statusBayar: status,
           namaFoto: namaFoto,
@@ -221,16 +196,17 @@ class BlokCsvCodec {
     }
   }
 
-  static bool _isTruthyTargetPemda(String raw) {
-    return raw == '1' ||
-        raw == 'true' ||
-        raw == 'ya' ||
-        raw == 'yes' ||
-        raw.contains('target') ||
-        raw.contains('pemda');
+  /// Memeriksa apakah nilai kolom `Target Pemda` bernilai benar (truthy).
+  static bool isTruthyTargetPemda(String raw) {
+    final value = raw.trim().toLowerCase();
+    return value == '1' ||
+        value == 'true' ||
+        value == 'ya' ||
+        value == 'yes' ||
+        value.contains('target') ||
+        value.contains('pemda');
   }
 
-  static String _cell(List<dynamic> row, int index) {
-    return row.length > index ? row[index].toString().trim() : '';
-  }
+  static String _cell(List<dynamic> row, int index) =>
+      row.length > index ? row[index].toString().trim() : '';
 }

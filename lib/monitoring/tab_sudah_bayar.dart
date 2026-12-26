@@ -3,7 +3,80 @@ import 'package:material_ui/material_ui.dart';
 import '../staff_portal_client.dart';
 import '../ui/app_design_system.dart';
 import 'monitoring_form_fields.dart';
-import 'monitoring_tab_scaffold.dart';
+import 'monitoring_tab_base.dart';
+
+class _SudahBayarQuery implements IMonitoringReportQuery {
+  final String tglAwal;
+  final String tglAkhir;
+  final String tahunAwal;
+  final String tahunAkhir;
+  final String bukuMin;
+  final String bukuMax;
+  final String bank;
+  final String nop;
+  final String namaWp;
+  final String kodeBayarIndividu;
+  final String kodeBayarKolektif;
+  final String va;
+  final String qris;
+  final String operator;
+  final String kelurahan;
+  final String kecamatan;
+
+  const _SudahBayarQuery({
+    required this.tglAwal,
+    required this.tglAkhir,
+    required this.tahunAwal,
+    required this.tahunAkhir,
+    required this.bukuMin,
+    required this.bukuMax,
+    required this.bank,
+    required this.nop,
+    required this.namaWp,
+    required this.kodeBayarIndividu,
+    required this.kodeBayarKolektif,
+    required this.va,
+    required this.qris,
+    required this.operator,
+    required this.kelurahan,
+    required this.kecamatan,
+  });
+
+  @override
+  String? validate() {
+    if (tglAwal.isEmpty || tglAkhir.isEmpty) {
+      return 'Tanggal Pembayaran wajib diisi.';
+    }
+    return null;
+  }
+
+  @override
+  Map<String, String> toExportParams() => {
+    'tahun_1': tahunAwal,
+    'tahun_2': tahunAkhir,
+    'nop': nop,
+    'nama_wp': namaWp,
+    'bank': bank,
+    'merchant': '',
+    'mitrabank': '',
+    'st': '1',
+    'tgl_pembayaran_1': tglAwal,
+    'tgl_pembayaran_2': tglAkhir,
+    'kec': kecamatan,
+    'kel': kelurahan,
+    'buku_1': bukuMin,
+    'buku_2': bukuMax,
+    'tgl_pelimpahan_1': '',
+    'tgl_pelimpahan_2': '',
+    'kode_bayar_individu': kodeBayarIndividu,
+    'kode_bayar_kolektif': kodeBayarKolektif,
+    'va': va,
+    'qris': qris,
+    'tgl_cutoff': '',
+    'operator': operator,
+    'LBL_KEL': 'Desa/Kelurahan',
+  };
+}
 
 /// Tab "Sudah Bayar" — replika field-per-field dari tab pertama Monitoring
 /// Wilayah asli.
@@ -15,73 +88,60 @@ class TabSudahBayar extends StatefulWidget {
   State<TabSudahBayar> createState() => _TabSudahBayarState();
 }
 
-class _TabSudahBayarState extends State<TabSudahBayar> {
-  final _tglAwal = TextEditingController(text: todayMinus30DaysYmd());
-  final _tglAkhir = TextEditingController(text: todayYmd());
-  final _tahunAwal = TextEditingController();
-  final _tahunAkhir = TextEditingController();
-  final _nop = TextEditingController();
-  final _namaWp = TextEditingController();
-  final _kodeBayarIndividu = TextEditingController();
-  final _kodeBayarKolektif = TextEditingController();
-  final _va = TextEditingController();
-  final _qris = TextEditingController();
-  final _operator = TextEditingController();
+class _TabSudahBayarState extends BaseMonitoringTabState<TabSudahBayar> {
+  static const _config = MonitoringTabConfig(
+    reportTitle: 'Sudah Bayar',
+    excelQueueFunctionName: 'loadDataDownloadExcelSudahBayar',
+    toExcelFunctionName: 'toExcelSudahBayar',
+    queryName: 'Sudah_Bayar',
+    st: 1,
+  );
+
+  late final TextEditingController _tglAwal;
+  late final TextEditingController _tglAkhir;
+  late final TextEditingController _tahunAwal;
+  late final TextEditingController _tahunAkhir;
+  late final TextEditingController _nop;
+  late final TextEditingController _namaWp;
+  late final TextEditingController _kodeBayarIndividu;
+  late final TextEditingController _kodeBayarKolektif;
+  late final TextEditingController _va;
+  late final TextEditingController _qris;
+  late final TextEditingController _operator;
   String _buku = 'semua';
   String _bank = '';
-  late String _kelurahan = widget.client.activeKelurahanCode;
-  String get _kecamatan => widget.client.activeKecamatanCode;
 
-  int get _activeOptionalCount {
-    var count = 0;
-    for (final c in [
-      _tahunAwal,
-      _tahunAkhir,
-      _nop,
-      _namaWp,
-      _kodeBayarIndividu,
-      _kodeBayarKolektif,
-      _va,
-      _qris,
-      _operator,
-    ]) {
-      if (c.text.trim().isNotEmpty) count++;
-    }
-    if (_buku != 'semua') count++;
-    if (_bank.isNotEmpty) count++;
-    return count;
+  @override
+  StaffPortalClient get client => widget.client;
+
+  @override
+  MonitoringTabConfig get tabConfig => _config;
+
+  @override
+  void initControllers() {
+    _tglAwal = registerController(text: todayMinus30DaysYmd());
+    _tglAkhir = registerController(text: todayYmd());
+    _tahunAwal = registerController(optional: true);
+    _tahunAkhir = registerController(optional: true);
+    _nop = registerController(optional: true);
+    _namaWp = registerController(optional: true);
+    _kodeBayarIndividu = registerController(optional: true);
+    _kodeBayarKolektif = registerController(optional: true);
+    _va = registerController(optional: true);
+    _qris = registerController(optional: true);
+    _operator = registerController(optional: true);
   }
 
   @override
-  void dispose() {
-    for (final c in [
-      _tglAwal,
-      _tglAkhir,
-      _tahunAwal,
-      _tahunAkhir,
-      _nop,
-      _namaWp,
-      _kodeBayarIndividu,
-      _kodeBayarKolektif,
-      _va,
-      _qris,
-      _operator,
-    ]) {
-      c.dispose();
-    }
-    super.dispose();
-  }
+  int get extraActiveOptionalCount =>
+      (_buku != 'semua' ? 1 : 0) + (_bank.isNotEmpty ? 1 : 0);
 
-  Future<MonitoringTableResult?> _fetch() async {
-    if (_tglAwal.text.isEmpty || _tglAkhir.text.isEmpty) {
-      return const MonitoringTableResult(
-        errorMessage: 'Tanggal Pembayaran wajib diisi.',
-      );
-    }
+  @override
+  _SudahBayarQuery buildQuery() {
     final (bukuMin, bukuMax) = BukuDropdown.rangeFor(_buku);
-    return widget.client.fetchSudahBayar(
-      tglBayarAwal: _tglAwal.text,
-      tglBayarAkhir: _tglAkhir.text,
+    return _SudahBayarQuery(
+      tglAwal: _tglAwal.text,
+      tglAkhir: _tglAkhir.text,
       tahunAwal: _tahunAwal.text.trim(),
       tahunAkhir: _tahunAkhir.text.trim(),
       bukuMin: bukuMin,
@@ -94,204 +154,139 @@ class _TabSudahBayarState extends State<TabSudahBayar> {
       va: _va.text.trim(),
       qris: _qris.text.trim(),
       operator: _operator.text.trim(),
-      kelurahan: _kelurahan,
-      kecamatan: _kecamatan,
+      kelurahan: kelurahan,
+      kecamatan: kecamatan,
     );
   }
 
-  Map<String, String> _getExportParams() {
-    final (bukuMin, bukuMax) = BukuDropdown.rangeFor(_buku);
-    return {
-      'tahun_1': _tahunAwal.text.trim(),
-      'tahun_2': _tahunAkhir.text.trim(),
-      'nop': _nop.text.trim(),
-      'nama_wp': _namaWp.text.trim(),
-      'bank': _bank,
-      'merchant': '',
-      'mitrabank': '',
-      'st': '1',
-      'tgl_pembayaran_1': _tglAwal.text,
-      'tgl_pembayaran_2': _tglAkhir.text,
-      'kec': _kecamatan,
-      'kel': _kelurahan,
-      'buku_1': bukuMin,
-      'buku_2': bukuMax,
-      'tgl_pelimpahan_1': '',
-      'tgl_pelimpahan_2': '',
-      'kode_bayar_individu': _kodeBayarIndividu.text.trim(),
-      'kode_bayar_kolektif': _kodeBayarKolektif.text.trim(),
-      'va': _va.text.trim(),
-      'qris': _qris.text.trim(),
-      'tgl_cutoff': '',
-      'operator': _operator.text.trim(),
-      'LBL_KEL': 'Desa/Kelurahan',
-    };
+  @override
+  Future<MonitoringTableResult?> executeFetch(_SudahBayarQuery query) {
+    return client.fetchSudahBayar(
+      tglBayarAwal: query.tglAwal,
+      tglBayarAkhir: query.tglAkhir,
+      tahunAwal: query.tahunAwal,
+      tahunAkhir: query.tahunAkhir,
+      bukuMin: query.bukuMin,
+      bukuMax: query.bukuMax,
+      bank: query.bank,
+      nop: query.nop,
+      namaWp: query.namaWp,
+      kodeBayarIndividu: query.kodeBayarIndividu,
+      kodeBayarKolektif: query.kodeBayarKolektif,
+      va: query.va,
+      qris: query.qris,
+      operator: query.operator,
+      kelurahan: query.kelurahan,
+      kecamatan: query.kecamatan,
+    );
   }
 
   @override
-  Widget build(BuildContext context) {
-    return MonitoringTabScaffold(
-      reportTitle: 'Sudah Bayar',
-      client: widget.client,
-      excelQueueFunctionName: 'loadDataDownloadExcelSudahBayar',
-      toExcelFunctionName: 'toExcelSudahBayar',
-      queryName: 'Sudah_Bayar',
-      st: 1,
-      getExportParams: _getExportParams,
-      onFetch: _fetch,
-      formBuilder: (context, loading) => [
-        const MonitoringSectionTitle('Wilayah Desa / Kelurahan'),
-        DesaKelurahanDropdown(
-          client: widget.client,
-          value: _kelurahan,
-          onChanged: (v) => setState(() => _kelurahan = v),
+  List<Widget> buildFormFields(BuildContext context, bool loading) => [
+    MonitoringDateRangeRow(
+      sectionTitle: 'Tanggal Pembayaran',
+      startController: _tglAwal,
+      endController: _tglAkhir,
+      required: true,
+    ),
+    const SizedBox(height: 12),
+    AppCollapsibleFilterSection(
+      title: 'Filter Tambahan (Opsional)',
+      subtitle: 'Tahun Pajak, Buku, Bank, NOP, Nama WP, VA, QRIS',
+      activeFilterCount: activeOptionalCount,
+      children: [
+        MonitoringYearRangeRow(
+          startController: _tahunAwal,
+          endController: _tahunAkhir,
         ),
-        const MonitoringSectionTitle('Tanggal Pembayaran'),
+        const MonitoringSectionTitle('Filter lainnya (opsional)'),
+        BukuDropdown(
+          value: _buku,
+          onChanged: (v) => setState(() => _buku = v),
+        ),
+        const SizedBox(height: 12),
+        BankDropdown(
+          client: client,
+          value: _bank,
+          onChanged: (v) => setState(() => _bank = v),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _nop,
+          decoration: const InputDecoration(
+            labelText: 'NOP',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _namaWp,
+          decoration: const InputDecoration(
+            labelText: 'Nama WP',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _operator,
+          decoration: const InputDecoration(
+            labelText: 'Petugas Pembayaran',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
         Row(
           children: [
             Expanded(
-              child: MonitoringDateField(
-                label: 'Awal',
-                controller: _tglAwal,
-                required: true,
+              child: TextField(
+                controller: _kodeBayarIndividu,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Kode Bayar Individu',
+                  border: OutlineInputBorder(),
+                ),
               ),
             ),
             const SizedBox(width: 8),
             Expanded(
-              child: MonitoringDateField(
-                label: 'Akhir',
-                controller: _tglAkhir,
-                required: true,
+              child: TextField(
+                controller: _kodeBayarKolektif,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Kode Bayar Kolektif',
+                  border: OutlineInputBorder(),
+                ),
               ),
             ),
           ],
         ),
         const SizedBox(height: 12),
-        AppCollapsibleFilterSection(
-          title: 'Filter Tambahan (Opsional)',
-          subtitle: 'Tahun Pajak, Buku, Bank, NOP, Nama WP, VA, QRIS',
-          activeFilterCount: _activeOptionalCount,
+        Row(
           children: [
-            const MonitoringSectionTitle('Tahun Pajak (opsional)'),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _tahunAwal,
-                    keyboardType: TextInputType.number,
-                    maxLength: 4,
-                    decoration: const InputDecoration(
-                      labelText: 'Awal',
-                      border: OutlineInputBorder(),
-                      counterText: '',
-                    ),
-                  ),
+            Expanded(
+              child: TextField(
+                controller: _va,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'VA',
+                  border: OutlineInputBorder(),
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: TextField(
-                    controller: _tahunAkhir,
-                    keyboardType: TextInputType.number,
-                    maxLength: 4,
-                    decoration: const InputDecoration(
-                      labelText: 'Akhir',
-                      border: OutlineInputBorder(),
-                      counterText: '',
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const MonitoringSectionTitle('Filter lainnya (opsional)'),
-            BukuDropdown(
-              value: _buku,
-              onChanged: (v) => setState(() => _buku = v),
-            ),
-            const SizedBox(height: 12),
-            BankDropdown(
-              client: widget.client,
-              value: _bank,
-              onChanged: (v) => setState(() => _bank = v),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _nop,
-              decoration: const InputDecoration(
-                labelText: 'NOP',
-                border: OutlineInputBorder(),
               ),
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _namaWp,
-              decoration: const InputDecoration(
-                labelText: 'Nama WP',
-                border: OutlineInputBorder(),
+            const SizedBox(width: 8),
+            Expanded(
+              child: TextField(
+                controller: _qris,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'QRIS',
+                  border: OutlineInputBorder(),
+                ),
               ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _operator,
-              decoration: const InputDecoration(
-                labelText: 'Petugas Pembayaran',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _kodeBayarIndividu,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Kode Bayar Individu',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: TextField(
-                    controller: _kodeBayarKolektif,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Kode Bayar Kolektif',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _va,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'VA',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: TextField(
-                    controller: _qris,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'QRIS',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                ),
-              ],
             ),
           ],
         ),
       ],
-    );
-  }
+    ),
+  ];
 }

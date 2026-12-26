@@ -7,6 +7,7 @@ import 'legal_document_screen.dart';
 import 'settings/about_app_screen.dart';
 import 'settings/backup_settings_screen.dart';
 import 'settings/security_settings_screen.dart';
+import 'settings/settings_components.dart';
 import 'settings/theme_settings_screen.dart';
 import 'settings/user_guide_screen.dart';
 import 'settings/wilayah_settings_screen.dart';
@@ -180,20 +181,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ? 'Google Drive ($_googleAccount) • ${BackupSettingsSection.frequencyLabel(_backupFreq)}'
         : 'Simpan cadangan data DHKP ke perangkat atau Google Drive';
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Pengaturan'),
-        actions: [
-          FeatureTourHelpButton(
-            onPressed: showTour,
-            tooltip: 'Panduan Halaman Pengaturan',
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
+    return SettingsPageScaffold(
+      title: 'Pengaturan',
+      actions: [
+        FeatureTourHelpButton(
+          onPressed: showTour,
+          tooltip: 'Panduan Halaman Pengaturan',
+        ),
+      ],
+      children: [
             _SettingsMenuCard(
               key: _wilayahCardKey,
               icon: Icons.domain_rounded,
@@ -262,15 +258,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onTap: () => _openSubScreen(const AboutAppScreen()),
             ),
             const SizedBox(height: 20),
-            Card(
-              elevation: 0,
-              color: scheme.surfaceContainerLow,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-                side: BorderSide(
-                  color: scheme.outlineVariant.withValues(alpha: 0.4),
-                ),
-              ),
+            SettingsSectionCard(
+              padding: EdgeInsets.zero,
+              borderAlpha: 0.4,
               child: Column(
                 children: [
                   ListTile(
@@ -310,8 +300,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
           ],
-        ),
-      ),
     );
   }
 }
@@ -335,13 +323,8 @@ class _SettingsMenuCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Card(
-      elevation: 0,
-      color: scheme.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.5)),
-      ),
+    return SettingsSectionCard(
+      padding: EdgeInsets.zero,
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,

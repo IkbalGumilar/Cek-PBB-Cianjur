@@ -14,9 +14,11 @@ import 'package:cek_pbb_app/map/kml_parser.dart';
 import 'package:cek_pbb_app/map/map_models.dart';
 import 'package:cek_pbb_app/monitoring/monitoring_form_fields.dart';
 import 'package:cek_pbb_app/settings/security_settings_screen.dart';
+import 'package:cek_pbb_app/staff_portal/secure_cookie_storage.dart';
 import 'package:cek_pbb_app/staff_portal/staff_authenticator_store.dart';
 import 'package:cek_pbb_app/staff_portal_client.dart';
 import 'package:cek_pbb_app/update_checker.dart';
+import 'package:cookie_jar/cookie_jar.dart';
 import 'package:crypto/crypto.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -664,6 +666,59 @@ void main() {
         // Inline error is shown inside the dialog and dialog remains open
         expect(find.text('PIN tidak sesuai.'), findsOneWidget);
         expect(find.text('Masukkan PIN Saat Ini'), findsOneWidget);
+      },
+    );
+  });
+
+  group('A.2 Encrypted Staff Cookie Storage & Expiry Enforcement', () {
+    test(
+      'SecureCookieStorage persists cookies in SecureStorage, purges legacy plaintext folder, and deletes all cleanly',
+      () async {
+        final legacyDir = await Directory.systemTemp.createTemp(
+          'legacy_staff_cookies_',
+        );
+        final legacyFile = File('${legacyDir.path}/ie0_ps1_cookies');
+        await legacyFile.writeAsString('PHPSESSID=plaintext-leak');
+
+        final storage = SecureCookieStorage(
+          legacyDirectoryProvider: () async => legacyDir,
+        );
+        final jar = PersistCookieJar(ignoreExpires: false, storage: storage);
+        final uri = Uri.parse('https://cianjurkab.v-tax.id/main.php');
+
+        final validCookie = Cookie('PHPSESSID', 'session-abc-123')
+          ..expires = DateTime.now().toUtc().add(const Duration(hours: 2));
+        final expiredCookie = Cookie('centraldata', 'expired-token')
+          ..expires = DateTime.now().toUtc().subtract(
+            const Duration(minutes: 5),
+          );
+
+        await jar.saveFromResponse(uri, [validCookie, expiredCookie]);
+
+        // Legacy plaintext cookie directory must be deleted during init()
+        expect(
+          await legacyDir.exists(),
+          isFalse,
+          reason: 'Legacy plaintext cookie directory must be purged',
+        );
+
+        // Reload with a fresh PersistCookieJar backed by SecureCookieStorage
+        final reloadedJar = PersistCookieJar(
+          ignoreExpires: false,
+          storage: SecureCookieStorage(legacyDirectoryProvider: () async => null),
+        );
+        final loaded = await reloadedJar.loadForRequest(uri);
+        expect(loaded.map((c) => c.name), contains('PHPSESSID'));
+        expect(
+          loaded.map((c) => c.name),
+          isNot(contains('centraldata')),
+          reason: 'Expired cookies must not be returned when ignoreExpires is false',
+        );
+
+        // deleteAll must remove all persisted cookies from SecureStorage
+        await reloadedJar.deleteAll();
+        final afterLogout = await reloadedJar.loadForRequest(uri);
+        expect(afterLogout, isEmpty);
       },
     );
   });

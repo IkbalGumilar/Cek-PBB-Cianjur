@@ -7,7 +7,38 @@ import '../native_file_helper.dart';
 import '../staff_portal_client.dart';
 import '../user_friendly_error.dart';
 import 'monitoring_form_fields.dart';
-import 'monitoring_tab_scaffold.dart';
+import 'monitoring_tab_base.dart';
+
+class _RangkingRealisasiQuery implements IMonitoringReportQuery {
+  final String bukuFilter;
+  final String tahun;
+  final String kelurahan;
+  final String kecamatan;
+  final String namaKelurahan;
+  final String namaKecamatan;
+
+  const _RangkingRealisasiQuery({
+    required this.bukuFilter,
+    required this.tahun,
+    required this.kelurahan,
+    required this.kecamatan,
+    required this.namaKelurahan,
+    required this.namaKecamatan,
+  });
+
+  @override
+  String? validate() => null;
+
+  @override
+  Map<String, String> toExportParams() => {
+    'buku': bukuFilter,
+    'tahun': tahun,
+    'kelurahan': kelurahan,
+    'kecamatan': kecamatan,
+    'namakel': kelurahan.isEmpty ? '' : namaKelurahan,
+    'namakec': namaKecamatan,
+  };
+}
 
 /// Tab "Peringkat Realisasi" — replika field-per-field dari tab ketujuh
 /// Monitoring Wilayah asli.
@@ -19,26 +50,71 @@ class TabRangkingRealisasi extends StatefulWidget {
   State<TabRangkingRealisasi> createState() => _TabRangkingRealisasiState();
 }
 
-class _TabRangkingRealisasiState extends State<TabRangkingRealisasi> {
+class _TabRangkingRealisasiState
+    extends BaseMonitoringTabState<TabRangkingRealisasi> {
+  static const _config = MonitoringTabConfig(
+    reportTitle: 'Peringkat Realisasi',
+  );
+
   String _bukuFilter = '123';
   String _tahun = '${DateTime.now().year}';
-  String _kelurahan = '';
-  String _namaKelurahan = 'Semua Desa';
-  String get _kecamatan => widget.client.activeKecamatanCode;
-  String get _namaKecamatan => widget.client.activeKecamatanName;
+
+  @override
+  StaffPortalClient get client => widget.client;
+
+  @override
+  MonitoringTabConfig get tabConfig => _config;
+
+  @override
+  String get initialKelurahan => '';
+
+  @override
+  String get initialNamaKelurahan => 'Semua Desa';
+
+  @override
+  bool get allowAllKelurahan => true;
+
+  @override
+  String get allKelurahanLabel => 'Semua Desa / Kelurahan (Se-Kecamatan)';
+
+  @override
+  Future<void> Function()? get directExcelExport => _directExcelExport;
+
+  @override
+  _RangkingRealisasiQuery buildQuery() => _RangkingRealisasiQuery(
+    bukuFilter: _bukuFilter,
+    tahun: _tahun,
+    kelurahan: kelurahan,
+    kecamatan: kecamatan,
+    namaKelurahan: namaKelurahan,
+    namaKecamatan: namaKecamatan,
+  );
+
+  @override
+  Future<MonitoringTableResult?> executeFetch(_RangkingRealisasiQuery query) {
+    return client.fetchRangkingRealisasi(
+      bukuFilter: query.bukuFilter,
+      tahun: query.tahun,
+      kelurahan: query.kelurahan,
+      kecamatan: query.kecamatan,
+      namaKecamatan: query.namaKecamatan,
+    );
+  }
 
   Future<void> _directExcelExport() async {
     try {
-      final bytes = await widget.client.downloadRangkingRealisasiExcel(
-        bukuFilter: _bukuFilter,
-        tahun: _tahun,
-        kelurahan: _kelurahan,
-        kecamatan: _kecamatan,
-        namakel: _kelurahan.isEmpty ? '' : _namaKelurahan,
-        namakec: _namaKecamatan,
+      final query = buildQuery();
+      final bytes = await client.downloadRangkingRealisasiExcel(
+        bukuFilter: query.bukuFilter,
+        tahun: query.tahun,
+        kelurahan: query.kelurahan,
+        kecamatan: query.kecamatan,
+        namakel: query.kelurahan.isEmpty ? '' : query.namaKelurahan,
+        namakec: query.namaKecamatan,
       );
-      final suffixTahun = _tahun.isNotEmpty ? '_$_tahun' : '';
-      final fileName = 'peringkat_realisasi_buku_$_bukuFilter$suffixTahun.xlsx';
+      final suffixTahun = query.tahun.isNotEmpty ? '_${query.tahun}' : '';
+      final fileName =
+          'peringkat_realisasi_buku_${query.bukuFilter}$suffixTahun.xlsx';
       final location = await DownloadHelper.saveBytes(bytes, fileName);
       if (!mounted || location == null) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -68,7 +144,8 @@ class _TabRangkingRealisasiState extends State<TabRangkingRealisasi> {
           content: Text(
             friendlyErrorMessage(
               e,
-              fallback: 'Gagal mengunduh Peringkat Realisasi. Silakan coba lagi.',
+              fallback:
+                  'Gagal mengunduh Peringkat Realisasi. Silakan coba lagi.',
             ),
           ),
         ),
@@ -77,60 +154,36 @@ class _TabRangkingRealisasiState extends State<TabRangkingRealisasi> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    return MonitoringTabScaffold(
-      reportTitle: 'Peringkat Realisasi',
-      client: widget.client,
-      onDirectExcelExport: _directExcelExport,
-      onFetch: () => widget.client.fetchRangkingRealisasi(
-        bukuFilter: _bukuFilter,
-        tahun: _tahun,
-        kelurahan: _kelurahan,
-        kecamatan: _kecamatan,
-        namaKecamatan: _namaKecamatan,
+  List<Widget> buildFormFields(BuildContext context, bool loading) => [
+    const MonitoringSectionTitle('Tahun Pajak'),
+    DropdownButtonFormField<String>(
+      initialValue: _tahun,
+      decoration: const InputDecoration(
+        labelText: 'Tahun Pajak',
+        border: OutlineInputBorder(),
       ),
-      formBuilder: (context, loading) => [
-        const MonitoringSectionTitle('Wilayah Desa / Kelurahan'),
-        DesaKelurahanDropdown(
-          client: widget.client,
-          value: _kelurahan,
-          allowAll: true,
-          allLabel: 'Semua Desa / Kelurahan (Se-Kecamatan)',
-          onChanged: (v) => setState(() => _kelurahan = v),
-          onNameChanged: (name) => setState(() => _namaKelurahan = name),
-        ),
-        const MonitoringSectionTitle('Tahun Pajak'),
-        DropdownButtonFormField<String>(
-          initialValue: _tahun,
-          decoration: const InputDecoration(
-            labelText: 'Tahun Pajak',
-            border: OutlineInputBorder(),
-          ),
-          items: [
-            for (var y = DateTime.now().year; y >= 2015; y--)
-              DropdownMenuItem(value: '$y', child: Text('$y')),
-          ],
-          onChanged: (v) =>
-              setState(() => _tahun = v ?? '${DateTime.now().year}'),
-        ),
-        const MonitoringSectionTitle('Buku'),
-        DropdownButtonFormField<String>(
-          initialValue: _bukuFilter,
-          decoration: const InputDecoration(
-            labelText: 'Buku',
-            border: OutlineInputBorder(),
-          ),
-          items: const [
-            DropdownMenuItem(value: '1', child: Text('Buku 1')),
-            DropdownMenuItem(value: '12', child: Text('Buku 1, 2')),
-            DropdownMenuItem(value: '123', child: Text('Buku 1, 2, 3')),
-            DropdownMenuItem(value: '2', child: Text('Buku 2')),
-            DropdownMenuItem(value: '23', child: Text('Buku 2, 3')),
-            DropdownMenuItem(value: '3', child: Text('Buku 3')),
-          ],
-          onChanged: (v) => setState(() => _bukuFilter = v ?? '123'),
-        ),
+      items: [
+        for (var y = DateTime.now().year; y >= 2015; y--)
+          DropdownMenuItem(value: '$y', child: Text('$y')),
       ],
-    );
-  }
+      onChanged: (v) => setState(() => _tahun = v ?? '${DateTime.now().year}'),
+    ),
+    const MonitoringSectionTitle('Buku'),
+    DropdownButtonFormField<String>(
+      initialValue: _bukuFilter,
+      decoration: const InputDecoration(
+        labelText: 'Buku',
+        border: OutlineInputBorder(),
+      ),
+      items: const [
+        DropdownMenuItem(value: '1', child: Text('Buku 1')),
+        DropdownMenuItem(value: '12', child: Text('Buku 1, 2')),
+        DropdownMenuItem(value: '123', child: Text('Buku 1, 2, 3')),
+        DropdownMenuItem(value: '2', child: Text('Buku 2')),
+        DropdownMenuItem(value: '23', child: Text('Buku 2, 3')),
+        DropdownMenuItem(value: '3', child: Text('Buku 3')),
+      ],
+      onChanged: (v) => setState(() => _bukuFilter = v ?? '123'),
+    ),
+  ];
 }

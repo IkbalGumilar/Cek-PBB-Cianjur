@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -8,7 +9,7 @@ import 'package:excel/excel.dart' hide Border;
 import 'package:flutter/widgets.dart';
 
 import '../base_table_exporter.dart';
-import '../dkhp_package_helper.dart';
+import '../dhkp/dhkp_archive_reader.dart';
 
 /// Representasi tabel lembar kerja tunggal dalam memori.
 class SpreadsheetTable extends SimpleExportableTable {
@@ -26,17 +27,25 @@ class SpreadsheetTable extends SimpleExportableTable {
   int get columnCount => headers.length;
 }
 
+/// Kelas dasar parser spreadsheet berbasis Template Method.
+///
+/// [parseFile] menangani validasi batas ukuran berkas, pembacaan byte, dan
+/// eksekusi di background isolate; subclass hanya mengimplementasikan
+/// [decodeBytes] serta memanfaatkan [buildNormalizedTable].
 abstract class BaseSpreadsheetParser {
   static const int maxSafeSizeBytes = 100 * 1024 * 1024;
 
   static bool get canUseIsolate {
     try {
-      final bindingName = WidgetsBinding.instance.runtimeType.toString();
-      return !bindingName.contains('Test');
+      return !WidgetsBinding.instance.runtimeType.toString().contains('Test');
     } catch (_) {
       return true;
     }
   }
+
+  /// Menentukan apakah [decodeBytes] dijalankan di isolate terpisah.
+  @protected
+  bool get useIsolateForDecode => true;
 
   void validateFileSize(int bytes) {
     if (bytes > maxSafeSizeBytes) {
@@ -46,30 +55,64 @@ abstract class BaseSpreadsheetParser {
     }
   }
 
-  Future<List<SpreadsheetTable>> parseFile(File file, {String? password});
-}
-
-class ExcelSpreadsheetParser extends BaseSpreadsheetParser {
-  @override
+  /// Template Method: validasi ukuran, baca byte, lalu delegasikan dekoding ke [decodeBytes].
   Future<List<SpreadsheetTable>> parseFile(
     File file, {
     String? password,
   }) async {
-    final length = await file.length();
-    validateFileSize(length);
-
+    validateFileSize(await file.length());
     final bytes = await file.readAsBytes();
-    if (BaseSpreadsheetParser.canUseIsolate) {
-      return Isolate.run(() => _decodeExcelBytes(bytes));
+    if (useIsolateForDecode && canUseIsolate) {
+      return Isolate.run(() => decodeBytes(bytes, password: password));
     }
-    return _decodeExcelBytes(bytes);
+    return decodeBytes(bytes, password: password);
   }
 
-  static List<SpreadsheetTable> _decodeExcelBytes(Uint8List bytes) {
-    Excel excel;
+  /// Hook Template Method yang diimplementasikan subclass untuk mendekode byte mentah.
+  @protected
+  FutureOr<List<SpreadsheetTable>> decodeBytes(
+    Uint8List bytes, {
+    String? password,
+  });
+
+  /// Helper bersama untuk menormalkan baris mentah menjadi [SpreadsheetTable]:
+  /// mengisi header kosong dengan `Kolom N` dan menyamakan lebar tiap baris.
+  @protected
+  SpreadsheetTable buildNormalizedTable(
+    String sheetName,
+    List<List<String>> rawRows, {
+    Map<String, dynamic>? manifest,
+  }) {
+    final headers = List<String>.generate(rawRows.first.length, (i) {
+      final header = rawRows.first[i];
+      return header.trim().isEmpty ? 'Kolom ${i + 1}' : header;
+    });
+
+    final rows = <List<String>>[
+      for (var rowIndex = 1; rowIndex < rawRows.length; rowIndex++)
+        List<String>.generate(
+          headers.length,
+          (col) =>
+              col < rawRows[rowIndex].length ? rawRows[rowIndex][col] : '',
+        ),
+    ];
+
+    return SpreadsheetTable(
+      sheetName: sheetName,
+      headers: headers,
+      rows: rows,
+      manifest: manifest,
+    );
+  }
+}
+
+class ExcelSpreadsheetParser extends BaseSpreadsheetParser {
+  @override
+  List<SpreadsheetTable> decodeBytes(Uint8List bytes, {String? password}) {
+    final Excel excel;
     try {
       excel = Excel.decodeBytes(bytes);
-    } catch (e) {
+    } catch (_) {
       throw const FormatException(
         'Gagal membaca berkas Excel: Format berkas tidak valid atau rusak.',
       );
@@ -82,50 +125,23 @@ class ExcelSpreadsheetParser extends BaseSpreadsheetParser {
     }
 
     final tables = <SpreadsheetTable>[];
-
     for (final entry in excel.tables.entries) {
-      final sheet = entry.value;
-      if (sheet.rows.isEmpty) continue;
-
+      if (entry.value.rows.isEmpty) continue;
       final rawSheetRows = <List<String>>[];
-      for (final row in sheet.rows) {
-        final rowCells = row
-            .map((cell) => _formatCellValue(cell?.value))
-            .toList();
-        if (rowCells.any((cell) => cell.trim().isNotEmpty)) {
-          rawSheetRows.add(rowCells);
+      for (final row in entry.value.rows) {
+        final cells = row.map((c) => _formatCellValue(c?.value)).toList();
+        if (cells.any((c) => c.trim().isNotEmpty)) {
+          rawSheetRows.add(cells);
         }
       }
-
-      if (rawSheetRows.isEmpty) continue;
-
-      final headers = List<String>.from(rawSheetRows.first);
-      for (var i = 0; i < headers.length; i++) {
-        if (headers[i].trim().isEmpty) {
-          headers[i] = 'Kolom ${i + 1}';
-        }
+      if (rawSheetRows.isNotEmpty) {
+        tables.add(buildNormalizedTable(entry.key, rawSheetRows));
       }
-
-      final rows = <List<String>>[];
-      for (var rowIndex = 1; rowIndex < rawSheetRows.length; rowIndex++) {
-        final row = rawSheetRows[rowIndex];
-        final normalizedRow = List<String>.generate(headers.length, (
-          columnIndex,
-        ) {
-          if (columnIndex < row.length) return row[columnIndex];
-          return '';
-        });
-        rows.add(normalizedRow);
-      }
-
-      tables.add(
-        SpreadsheetTable(sheetName: entry.key, headers: headers, rows: rows),
-      );
     }
 
     if (tables.isEmpty) {
-      return [
-        const SpreadsheetTable(
+      return const [
+        SpreadsheetTable(
           sheetName: 'Sheet Kosong',
           headers: ['Informasi'],
           rows: [
@@ -134,120 +150,87 @@ class ExcelSpreadsheetParser extends BaseSpreadsheetParser {
         ),
       ];
     }
-
     return tables;
   }
 
-  static String _formatCellValue(CellValue? cell) {
-    if (cell == null) return '';
-    if (cell is TextCellValue) return cell.value.toString();
-    if (cell is IntCellValue) return cell.value.toString();
-    if (cell is DoubleCellValue) {
-      if (cell.value % 1 == 0) {
-        return cell.value.toInt().toString();
-      }
-      return cell.value.toString();
-    }
-    if (cell is BoolCellValue) return cell.value ? 'YA' : 'TIDAK';
-    if (cell is DateCellValue) {
-      return '${cell.year.toString().padLeft(4, '0')}-${cell.month.toString().padLeft(2, '0')}-${cell.day.toString().padLeft(2, '0')}';
-    }
-    if (cell is DateTimeCellValue) {
-      return '${cell.year.toString().padLeft(4, '0')}-${cell.month.toString().padLeft(2, '0')}-${cell.day.toString().padLeft(2, '0')} ${cell.hour.toString().padLeft(2, '0')}:${cell.minute.toString().padLeft(2, '0')}';
-    }
-    if (cell is TimeCellValue) {
-      return '${cell.hour.toString().padLeft(2, '0')}:${cell.minute.toString().padLeft(2, '0')}';
-    }
-    return cell.toString();
-  }
+  static String _pad2(int n) => n.toString().padLeft(2, '0');
+  static String _fmtDate(int y, int m, int d) =>
+      '${y.toString().padLeft(4, '0')}-${_pad2(m)}-${_pad2(d)}';
+
+  static String _formatCellValue(CellValue? cell) => switch (cell) {
+    null => '',
+    TextCellValue(:final value) => value.toString(),
+    IntCellValue(:final value) => value.toString(),
+    DoubleCellValue(:final value) =>
+      value % 1 == 0 ? value.toInt().toString() : value.toString(),
+    BoolCellValue(:final value) => value ? 'YA' : 'TIDAK',
+    DateCellValue(:final year, :final month, :final day) =>
+      _fmtDate(year, month, day),
+    DateTimeCellValue(
+      :final year,
+      :final month,
+      :final day,
+      :final hour,
+      :final minute,
+    ) =>
+      '${_fmtDate(year, month, day)} ${_pad2(hour)}:${_pad2(minute)}',
+    TimeCellValue(:final hour, :final minute) =>
+      '${_pad2(hour)}:${_pad2(minute)}',
+    _ => cell.toString(),
+  };
 }
 
 class CsvSpreadsheetParser extends BaseSpreadsheetParser {
   @override
-  Future<List<SpreadsheetTable>> parseFile(
-    File file, {
-    String? password,
-  }) async {
-    final length = await file.length();
-    validateFileSize(length);
-
-    final bytes = await file.readAsBytes();
-    if (BaseSpreadsheetParser.canUseIsolate) {
-      return Isolate.run(() => _decodeCsvBytes(bytes));
-    }
-    return _decodeCsvBytes(bytes);
-  }
-
-  static List<SpreadsheetTable> _decodeCsvBytes(Uint8List bytes) {
+  List<SpreadsheetTable> decodeBytes(Uint8List bytes, {String? password}) {
     String content;
     try {
       content = utf8.decode(bytes);
     } catch (_) {
       content = latin1.decode(bytes);
     }
-
     if (content.trim().isEmpty) {
       throw const FormatException('Berkas CSV kosong.');
     }
 
     final firstLine = content.split('\n').first;
-    final semicolonCount = ';'.allMatches(firstLine).length;
-    final commaCount = ','.allMatches(firstLine).length;
-    final delimiter = semicolonCount > commaCount ? ';' : ',';
+    final delimiter =
+        ';'.allMatches(firstLine).length > ','.allMatches(firstLine).length
+        ? ';'
+        : ',';
     final rawRows = Csv(fieldDelimiter: delimiter).decode(content);
-
     if (rawRows.isEmpty) {
       throw const FormatException(
         'Tidak ada data yang dapat dibaca dari berkas CSV.',
       );
     }
 
-    final headers = rawRows.first
-        .map((value) => value.toString().trim())
-        .toList();
-    for (var i = 0; i < headers.length; i++) {
-      if (headers[i].isEmpty) {
-        headers[i] = 'Kolom ${i + 1}';
-      }
-    }
-
-    final rows = <List<String>>[];
-    for (var rowIndex = 1; rowIndex < rawRows.length; rowIndex++) {
-      final row = rawRows[rowIndex];
-      if (row.isEmpty ||
-          (row.length == 1 && row.first.toString().trim().isEmpty)) {
-        continue;
-      }
-      final normalizedRow = List<String>.generate(headers.length, (
-        columnIndex,
-      ) {
-        if (columnIndex < row.length) {
-          return row[columnIndex]?.toString().trim() ?? '';
-        }
-        return '';
-      });
-      rows.add(normalizedRow);
-    }
-
-    return [
-      SpreadsheetTable(sheetName: 'Data CSV', headers: headers, rows: rows),
+    final normalizedRawRows = <List<String>>[
+      rawRows.first.map((v) => v.toString().trim()).toList(),
+      for (final row in rawRows.skip(1))
+        if (!(row.isEmpty ||
+            (row.length == 1 && row.first.toString().trim().isEmpty)))
+          row.map((c) => c?.toString().trim() ?? '').toList(),
     ];
+    return [buildNormalizedTable('Data CSV', normalizedRawRows)];
   }
 }
 
 class DkhpSpreadsheetParser extends BaseSpreadsheetParser {
+  // Dekripsi DHKP mengakses BackupPasswordStore di main isolate lalu menjalankan
+  // PBKDF2 di isolate internal melalui DhkpCrypto.
   @override
-  Future<List<SpreadsheetTable>> parseFile(
-    File file, {
+  bool get useIsolateForDecode => false;
+
+  @override
+  Future<List<SpreadsheetTable>> decodeBytes(
+    Uint8List bytes, {
     String? password,
   }) async {
-    final length = await file.length();
-    validateFileSize(length);
-
-    final preview = await DhkpPackageHelper.extractPreviewData(
-      file.path,
+    final preview = (await DhkpArchiveReader.instance.readArchiveBytes(
+      bytes,
       password: password,
-    );
+    )).toPreviewResult();
 
     return [
       SpreadsheetTable(
@@ -266,9 +249,7 @@ class SpreadsheetParserFactory {
     if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
       return ExcelSpreadsheetParser();
     }
-    if (lower.endsWith('.csv')) {
-      return CsvSpreadsheetParser();
-    }
+    if (lower.endsWith('.csv')) return CsvSpreadsheetParser();
     if (lower.endsWith('.dkhp') ||
         lower.endsWith('.dhkp') ||
         lower.endsWith('.dat')) {

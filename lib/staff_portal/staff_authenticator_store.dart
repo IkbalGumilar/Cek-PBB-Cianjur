@@ -34,16 +34,15 @@ class StaffAuthenticatorStore extends BasePreferencesStore {
     return getString(_keyIssuer);
   }
 
-  /// Menghasilkan label tampilan akun (misal "BAPENDA (admin)").
+  /// Menghasilkan label tampilan akun (misal "BAPENDA (admin)"),
+  /// mendelegasikan formatnya ke [TotpAccount.displayName].
   Future<String> getAccountLabel() async {
     final name = await getAccountName() ?? '';
     final issuer = await getIssuer() ?? '';
-    if (issuer.isNotEmpty && name.isNotEmpty && !name.contains(issuer)) {
-      return '$issuer ($name)';
+    if (name.isEmpty && issuer.isEmpty) {
+      return 'Google Authenticator Petugas';
     }
-    if (name.isNotEmpty) return name;
-    if (issuer.isNotEmpty) return issuer;
-    return 'Google Authenticator Petugas';
+    return TotpAccount(secret: '', name: name, issuer: issuer).displayName;
   }
 
   /// Menyimpan Secret Key Base32 dan opsional metadata akun.

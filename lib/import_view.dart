@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'app_storage.dart';
@@ -13,6 +12,8 @@ import 'batch_notification_service.dart';
 import 'check_mode.dart';
 import 'feature_tour/feature_tour.dart';
 import 'file_importer.dart';
+import 'lookup/base_lookup_view_state.dart';
+import 'lookup/ocr_scan_flow.dart';
 import 'nop_helper.dart';
 import 'nop_scanner.dart';
 import 'tax_record.dart';
@@ -25,19 +26,21 @@ class ImportView extends StatefulWidget {
   final CheckMode mode;
   final bool isActive;
   final ValueChanged<VoidCallback>? onRegisterShowTour;
+  final ValueChanged<LookupTabController>? onRegisterController;
 
   const ImportView({
     super.key,
     required this.mode,
     this.isActive = false,
     this.onRegisterShowTour,
+    this.onRegisterController,
   });
 
   @override
   State<ImportView> createState() => ImportViewState();
 }
 
-class ImportViewState extends State<ImportView> {
+class ImportViewState extends BaseLookupViewState<ImportView> {
   final _tahunController = TextEditingController(
     text: DateTime.now().year.toString(),
   );
@@ -65,16 +68,29 @@ class ImportViewState extends State<ImportView> {
       '${activeNopPrefix}03000330';
 
   @override
+  bool get isTabActive => widget.isActive;
+
+  @override
+  bool wasTabActive(ImportView oldWidget) => oldWidget.isActive;
+
+  @override
+  String get tourId => 'import_batch_view';
+
+  @override
+  ValueChanged<LookupTabController>? get controllerRegistrar =>
+      widget.onRegisterController;
+
+  @override
+  ValueChanged<VoidCallback>? get legacyTourRegistrar =>
+      widget.onRegisterShowTour;
+
+  @override
   void initState() {
     super.initState();
     activeWilayahRevision.addListener(_onWilayahChanged);
-    widget.onRegisterShowTour?.call(showTour);
     _loadDraft();
     if (Platform.isAndroid) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _recoverLostScan());
-    }
-    if (widget.isActive) {
-      _maybeStartTour();
     }
   }
 
@@ -83,35 +99,7 @@ class ImportViewState extends State<ImportView> {
   }
 
   @override
-  void didUpdateWidget(ImportView oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.onRegisterShowTour != widget.onRegisterShowTour) {
-      widget.onRegisterShowTour?.call(showTour);
-    }
-    if (!oldWidget.isActive && widget.isActive) {
-      _maybeStartTour();
-    }
-  }
-
-  void _maybeStartTour() {
-    if (!mounted || !widget.isActive) return;
-    FeatureTourController.startTourIfNeeded(
-      context: context,
-      tourId: 'import_batch_view',
-      steps: _buildTourSteps(),
-    );
-  }
-
-  void showTour() {
-    if (!mounted) return;
-    FeatureTourController.showTour(
-      context: context,
-      tourId: 'import_batch_view',
-      steps: _buildTourSteps(),
-    );
-  }
-
-  List<FeatureTourStep> _buildTourSteps() {
+  List<FeatureTourStep> buildTourSteps({bool fullTour = true}) {
     final currentYear = DateTime.now().year;
     final hasCameraScan = Platform.isAndroid;
     return [
@@ -223,42 +211,26 @@ class ImportViewState extends State<ImportView> {
   Future<void> _scanDocument() async {
     if (!Platform.isAndroid) return;
 
-    final source = await showDialog<ImageSource>(
-      context: context,
-      builder: (ctx) => SimpleDialog(
-        title: const Text('Scan NOP'),
-        children: [
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(ctx, ImageSource.camera),
-            child: const ListTile(
-              leading: Icon(Icons.camera_alt_outlined),
-              title: Text('Kamera'),
-            ),
-          ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(ctx, ImageSource.gallery),
-            child: const ListTile(
-              leading: Icon(Icons.photo_library_outlined),
-              title: Text('Galeri'),
-            ),
-          ),
-        ],
-      ),
-    );
-    if (source == null || !mounted) return;
-
-    setState(() {
-      _loading = true;
-      _loadingMessage = 'Memindai NOP dari dokumen gambar...';
-      _errorText = null;
-      _savedNotice = null;
-    });
     try {
-      final nops = await _nopScanner.scan(source: source);
-      if (!mounted || nops == null || nops.isEmpty) {
-        if (mounted) {
-          setState(() => _errorText = 'NOP tidak ditemukan pada dokumen.');
-        }
+      final outcome = await OcrScanFlow.pickAndScan<List<String>>(
+        context: context,
+        sourceDialogTitle: 'Scan NOP',
+        scan: (source) => _nopScanner.scan(source: source),
+        onStart: () => setState(() {
+          _loading = true;
+          _loadingMessage = 'Memindai NOP dari dokumen gambar...';
+          _errorText = null;
+          _savedNotice = null;
+        }),
+        onFinish: () {
+          if (mounted) setState(() => _loading = false);
+        },
+      );
+      if (outcome.cancelled || !mounted) return;
+
+      final nops = outcome.data;
+      if (nops == null || nops.isEmpty) {
+        setState(() => _errorText = 'NOP tidak ditemukan pada dokumen.');
         return;
       }
 
@@ -272,14 +244,10 @@ class ImportViewState extends State<ImportView> {
           ),
         );
       }
-    } finally {
-      if (mounted) setState(() => _loading = false);
     }
   }
 
   Future<void> _addScannedNops(List<String> nops) async {
-    // Cek duplikat sebelum konfirmasi — hanya NOP yang belum ada di kolom teks
-    // (dari ketikan manual maupun hasil scan sebelumnya) yang akan ditambahkan.
     final existing = FileImporter.importFromText(
       _textController.text,
     ).map((record) => record.nop).toSet();

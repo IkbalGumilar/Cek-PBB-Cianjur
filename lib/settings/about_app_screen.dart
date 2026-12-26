@@ -13,6 +13,7 @@ import '../license_screen.dart';
 import '../update_checker.dart';
 import '../update_screen.dart';
 import '../user_friendly_error.dart';
+import 'settings_components.dart';
 
 /// Halaman terpisah untuk Tentang Aplikasi & Bagikan Aplikasi.
 class AboutAppScreen extends StatelessWidget {
@@ -20,14 +21,9 @@ class AboutAppScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Tentang & Bagikan Aplikasi')),
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: const [AboutAppSection()],
-        ),
-      ),
+    return const SettingsPageScaffold(
+      title: 'Tentang & Bagikan Aplikasi',
+      children: [AboutAppSection()],
     );
   }
 }
@@ -180,19 +176,10 @@ class _AboutAppSectionState extends State<AboutAppSection> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // Kartu Tentang Aplikasi + Bagikan Aplikasi (disatukan)
-        Card(
-          elevation: 0,
-          color: scheme.surfaceContainerLow,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(
-              color: scheme.outlineVariant.withValues(alpha: 0.5),
-            ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              children: [
+        SettingsSectionCard(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            children: [
                 CircleAvatar(
                   radius: 34,
                   backgroundColor: scheme.primaryContainer,
@@ -288,20 +275,12 @@ class _AboutAppSectionState extends State<AboutAppSection> {
                 ),
               ],
             ),
-          ),
         ),
         const SizedBox(height: 14),
 
         // Kartu Pembuat Aplikasi (Profil GitHub)
-        Card(
-          elevation: 0,
-          color: scheme.surfaceContainerLow,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(
-              color: scheme.outlineVariant.withValues(alpha: 0.5),
-            ),
-          ),
+        SettingsSectionCard(
+          padding: EdgeInsets.zero,
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: () => _openUrl(_githubUrl),
@@ -389,19 +368,10 @@ class _AboutAppSectionState extends State<AboutAppSection> {
         const SizedBox(height: 14),
 
         // Kartu Pembaruan & Dokumen Resmi
-        Card(
-          elevation: 0,
-          color: scheme.surfaceContainerLow,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(
-              color: scheme.outlineVariant.withValues(alpha: 0.5),
-            ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Column(
-              children: [
+        SettingsSectionCard(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: Column(
+            children: [
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: _checking
@@ -462,7 +432,6 @@ class _AboutAppSectionState extends State<AboutAppSection> {
                 ),
               ],
             ),
-          ),
         ),
       ],
     );

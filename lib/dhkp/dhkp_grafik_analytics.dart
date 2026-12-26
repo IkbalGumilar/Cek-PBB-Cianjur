@@ -4,7 +4,7 @@ import '../blok_record.dart';
 import '../dusun_data.dart';
 import '../nop_helper.dart'
     show lookupMandeKelurahanName, nopKecamatan, nopKelurahan;
-import '../tagihan_result.dart' show formatRupiah;
+import 'dhkp_grafik_tab_spec.dart';
 
 /// Mode tampilan blok pada tab Tren saat melihat Semua Blok (mencegah 41 garis tumpang-tindih).
 enum DhkpAllBlokTrendMode {
@@ -41,12 +41,6 @@ class DhkpTrendSeries {
   });
 }
 
-/// 5 Tab Kategori Data Grafik Utama:
-/// 1. Jumlah Persentase (Default)
-/// 2. Jumlah Pendapatan
-/// 3. Belum Bayar
-/// 4. Sudah Bayar
-/// 5. Tren Pembayaran tiap bulan Jan-Des
 /// Membangun [MaterialColor] tonal monokromatis dari warna tema pengguna
 /// agar seluruh tab, kartu, batang grafik, dan aksen tetap seragam tanpa warna acak.
 MaterialColor buildThemeMaterialColor(Color seed) {
@@ -88,6 +82,12 @@ List<Color> buildThemeSlicePalette(ColorScheme scheme) {
   ];
 }
 
+/// 5 Tab Kategori Data Grafik Utama:
+/// 1. Jumlah Persentase (Default)
+/// 2. Jumlah Pendapatan
+/// 3. Belum Bayar
+/// 4. Sudah Bayar
+/// 5. Tren Pembayaran tiap bulan Jan-Des
 enum DhkpGrafikTab {
   persentase(
     'Jumlah Persentase',
@@ -143,6 +143,13 @@ enum GrafikSortMode {
   final String label;
   final IconData icon;
   const GrafikSortMode(this.label, this.icon);
+
+  /// Membandingkan dua nilai metrik sesuai arah pengurutan mode ini.
+  int compareValues(double a, double b) => switch (this) {
+    GrafikSortMode.wilayah => 0,
+    GrafikSortMode.tertinggi => b.compareTo(a),
+    GrafikSortMode.terendah => a.compareTo(b),
+  };
 }
 
 String formatShortRupiah(int value) {
@@ -255,8 +262,200 @@ class DhkpGaugeSummary {
   });
 }
 
+/// Ringkasan agregat 1 periode tahunan untuk kebutuhan komparasi YoY.
+class DhkpPeriodSummary {
+  final int totalNop;
+  final int paidCount;
+  final int unpaidCount;
+  final int paidNominal;
+  final int unpaidNominal;
+  final int targetNominal;
+  final double lunasNominalPct;
+  final double lunasNopPct;
+  final int datedCount;
+
+  const DhkpPeriodSummary({
+    required this.totalNop,
+    required this.paidCount,
+    required this.unpaidCount,
+    required this.paidNominal,
+    required this.unpaidNominal,
+    required this.targetNominal,
+    required this.lunasNominalPct,
+    required this.lunasNopPct,
+    required this.datedCount,
+  });
+}
+
+/// Konteks metrik pra-hitung yang dikirim oleh [DhkpGrafikAnalytics.buildHighlightStats]
+/// ke [DhkpGrafikTabSpec.buildHighlightStats].
+class DhkpHighlightStatsContext {
+  final int totalNop;
+  final int sudahBayarCount;
+  final int belumBayarCount;
+  final int sudahBayarNominal;
+  final int belumBayarNominal;
+  final int totalNominalTarget;
+  final double lunasNominalPct;
+  final double lunasNopPct;
+  final MaterialColor primaryTone;
+  final MaterialColor secondaryTone;
+  final MaterialColor tertiaryTone;
+  final List<int> monthlyNominal;
+  final List<int> monthlyCounts;
+  final int datedCount;
+  final DhkpPeriodSummary? previousPeriod;
+  final String? previousYearLabel;
+  final List<double>? paidNominalSpark;
+  final List<double>? paidCountSpark;
+  final List<double>? monthlyVelocitySpark;
+  final List<double>? monthlyCountVelocitySpark;
+  final List<double>? groupTargets;
+  final List<double>? groupUnpaidNominal;
+  final List<double>? groupUnpaidCount;
+  final List<double>? groupPct;
+  final List<double>? groupNopPct;
+
+  const DhkpHighlightStatsContext({
+    required this.totalNop,
+    required this.sudahBayarCount,
+    required this.belumBayarCount,
+    required this.sudahBayarNominal,
+    required this.belumBayarNominal,
+    required this.totalNominalTarget,
+    required this.lunasNominalPct,
+    required this.lunasNopPct,
+    required this.primaryTone,
+    required this.secondaryTone,
+    required this.tertiaryTone,
+    required this.monthlyNominal,
+    required this.monthlyCounts,
+    required this.datedCount,
+    required this.previousPeriod,
+    required this.previousYearLabel,
+    required this.paidNominalSpark,
+    required this.paidCountSpark,
+    required this.monthlyVelocitySpark,
+    required this.monthlyCountVelocitySpark,
+    required this.groupTargets,
+    required this.groupUnpaidNominal,
+    required this.groupUnpaidCount,
+    required this.groupPct,
+    required this.groupNopPct,
+  });
+
+  ({String text, bool isFavorable})? computeDelta({
+    required double current,
+    required double? previous,
+    bool isPercentagePoint = false,
+    bool favorableWhenHigher = true,
+  }) => DhkpGrafikAnalytics.computePeriodDelta(
+    current: current,
+    previous: previous,
+    prevYear: previousYearLabel,
+    isPercentagePoint: isPercentagePoint,
+    favorableWhenHigher: favorableWhenHigher,
+  );
+
+  List<double>? validSparkline(List<double> raw) =>
+      DhkpGrafikAnalytics.validSparkline(raw);
+}
+
+/// Kontrak strategi pengelompokan daftar [BlokRecord] menjadi kelompok [DhkpGroupInfo].
+abstract interface class DhkpGroupingStrategy {
+  List<DhkpGroupInfo> group(List<BlokRecord> records);
+}
+
+/// Menggabungkan seluruh record ke dalam 1 entitas tunggal (Se-Desa / Se-Kedusunan / Se-Kecamatan).
+class SingleEntityGrouping implements DhkpGroupingStrategy {
+  final String label;
+
+  const SingleEntityGrouping({this.label = 'Se-Desa'});
+
+  @override
+  List<DhkpGroupInfo> group(List<BlokRecord> records) {
+    if (records.isEmpty) return const [];
+    return [DhkpGrafikAnalytics.summarizeGroup(label, records)];
+  }
+}
+
+/// Mengelompokkan record berdasarkan kode 3-digit kelurahan/desa pada NOP.
+class DesaGrouping implements DhkpGroupingStrategy {
+  const DesaGrouping();
+
+  @override
+  List<DhkpGroupInfo> group(List<BlokRecord> records) {
+    final desaMap = <String, List<BlokRecord>>{};
+    for (final r in records) {
+      final d = r.nop.replaceAll(DhkpGrafikAnalytics._nonDigitRegex, '');
+      final kel = d.length == 18 ? nopKelurahan(d) : '000';
+      desaMap.putIfAbsent(kel, () => []).add(r);
+    }
+    final sortedKels = desaMap.keys.toList()..sort();
+    return [
+      for (final kel in sortedKels)
+        DhkpGrafikAnalytics.summarizeGroup(
+          DhkpGrafikAnalytics.formatDesaLabel(kel),
+          desaMap[kel]!,
+        ),
+    ];
+  }
+}
+
+/// Mengelompokkan record berdasarkan pemetaan dusun aktif pada [dusunList].
+class DusunGrouping implements DhkpGroupingStrategy {
+  const DusunGrouping();
+
+  @override
+  List<DhkpGroupInfo> group(List<BlokRecord> records) {
+    final list = <DhkpGroupInfo>[];
+    for (final dusun in dusunList) {
+      final dBloks = dusun.bloks.toSet();
+      final dRecs = records.where((r) => dBloks.contains(r.blok)).toList();
+      if (dRecs.isEmpty) continue;
+      list.add(
+        DhkpGrafikAnalytics.summarizeGroup('Dusun ${dusun.number}', dRecs),
+      );
+    }
+    return list;
+  }
+}
+
+/// Mengelompokkan record berdasarkan kode blok NOP secara terurut menaik.
+class BlokGrouping implements DhkpGroupingStrategy {
+  const BlokGrouping();
+
+  @override
+  List<DhkpGroupInfo> group(List<BlokRecord> records) {
+    final blokMap = <String, List<BlokRecord>>{};
+    for (final r in records) {
+      blokMap.putIfAbsent(r.blok, () => []).add(r);
+    }
+    final sortedBlokKeys = blokMap.keys.toList()..sort();
+    return [
+      for (final b in sortedBlokKeys)
+        DhkpGrafikAnalytics.summarizeGroup(
+          'Blok ${int.tryParse(b) ?? b}',
+          blokMap[b]!,
+        ),
+    ];
+  }
+}
+
+typedef _MonthlyBucketEntry<K> = ({
+  K key,
+  String id,
+  String label,
+  List<int> nominal,
+  List<int> counts,
+  int totalNominal,
+  int totalCount,
+});
+
 class DhkpGrafikAnalytics {
   const DhkpGrafikAnalytics._();
+
+  static final RegExp _nonDigitRegex = RegExp(r'[^0-9]');
 
   static DateTime? parsePaymentDate(String? raw) {
     if (raw == null) return null;
@@ -284,6 +483,26 @@ class DhkpGrafikAnalytics {
       }
     }
     return null;
+  }
+
+  /// Membandingkan dua [BlokRecord] berdasarkan tanggal bayar (catatan bertanggal
+  /// selalu didahulukan sebelum yang kosong, lalu tie-break dengan NOP).
+  static int comparePaymentDate(
+    BlokRecord a,
+    BlokRecord b, {
+    bool descending = false,
+  }) {
+    final dtA = parsePaymentDate(a.tanggalBayar);
+    final dtB = parsePaymentDate(b.tanggalBayar);
+    if (dtA != null && dtB != null) {
+      final cmp = descending ? dtB.compareTo(dtA) : dtA.compareTo(dtB);
+      if (cmp != 0) return cmp;
+    } else if (dtA != null) {
+      return -1;
+    } else if (dtB != null) {
+      return 1;
+    }
+    return a.nop.compareTo(b.nop);
   }
 
   static const monthNames = <String>[
@@ -362,19 +581,7 @@ class DhkpGrafikAnalytics {
         }
       }
     }
-    filtered.sort((a, b) {
-      final dtA = parsePaymentDate(a.tanggalBayar);
-      final dtB = parsePaymentDate(b.tanggalBayar);
-      if (dtA != null && dtB != null) {
-        final cmp = dtA.compareTo(dtB);
-        if (cmp != 0) return cmp;
-      } else if (dtA != null) {
-        return -1;
-      } else if (dtB != null) {
-        return 1;
-      }
-      return a.nop.compareTo(b.nop);
-    });
+    filtered.sort(comparePaymentDate);
     return filtered;
   }
 
@@ -416,7 +623,8 @@ class DhkpGrafikAnalytics {
     );
   }
 
-  static DhkpGroupInfo _summarizeGroup(
+  /// Menghitung ringkasan [DhkpGroupInfo] dari sekumpulan [BlokRecord].
+  static DhkpGroupInfo summarizeGroup(
     String label,
     List<BlokRecord> groupRecs,
   ) {
@@ -492,7 +700,7 @@ class DhkpGrafikAnalytics {
   static String resolvePrimaryKecamatanCode(List<BlokRecord> records) {
     final counts = <String, int>{};
     for (final r in records) {
-      final d = r.nop.replaceAll(RegExp(r'[^0-9]'), '');
+      final d = r.nop.replaceAll(_nonDigitRegex, '');
       if (d.length == 18) {
         final kec = nopKecamatan(d);
         counts[kec] = (counts[kec] ?? 0) + 1;
@@ -514,7 +722,7 @@ class DhkpGrafikAnalytics {
   ) {
     final set = <String>{};
     for (final r in records) {
-      final d = r.nop.replaceAll(RegExp(r'[^0-9]'), '');
+      final d = r.nop.replaceAll(_nonDigitRegex, '');
       if (d.length == 18 &&
           (kecamatanCode.isEmpty || nopKecamatan(d) == kecamatanCode)) {
         set.add(nopKelurahan(d));
@@ -556,6 +764,49 @@ class DhkpGrafikAnalytics {
       );
     }
     return monthGroups;
+  }
+
+  /// Helper generik pembangun daftar [DhkpTrendSeries] dari kumpulan bucket
+  /// berkunci `<K>` agar agregasi bulanan & pewarnaan seri tidak terduplikasi.
+  static List<DhkpTrendSeries> _buildMonthlySeriesFromBuckets<K>({
+    required Iterable<MapEntry<K, List<BlokRecord>>> buckets,
+    required String Function(K key) idBuilder,
+    required String Function(K key) labelBuilder,
+    required bool isDark,
+    String? tahun,
+    List<_MonthlyBucketEntry<K>> Function(List<_MonthlyBucketEntry<K>> entries)?
+    selector,
+  }) {
+    final computed = <_MonthlyBucketEntry<K>>[
+      for (final entry in buckets)
+        () {
+          final agg = _aggregateMonthly(entry.value, tahun: tahun);
+          return (
+            key: entry.key,
+            id: idBuilder(entry.key),
+            label: labelBuilder(entry.key),
+            nominal: agg.nominal,
+            counts: agg.counts,
+            totalNominal: agg.totalNominal,
+            totalCount: agg.totalCount,
+          );
+        }(),
+    ];
+
+    final selected = selector != null ? selector(computed) : computed;
+    final palette = trendSeriesPalette(isDark: isDark);
+    return [
+      for (int i = 0; i < selected.length; i++)
+        DhkpTrendSeries(
+          id: selected[i].id,
+          label: selected[i].label,
+          monthlyNominal: selected[i].nominal,
+          monthlyCounts: selected[i].counts,
+          totalNominal: selected[i].totalNominal,
+          totalCount: selected[i].totalCount,
+          color: palette[i % palette.length],
+        ),
+    ];
   }
 
   /// Membangun seri perbandingan lintas tahun (maksimal [maxYears] = 5 tahun)
@@ -608,29 +859,20 @@ class DhkpGrafikAnalytics {
     String? tahun,
     required bool isDark,
   }) {
-    final palette = trendSeriesPalette(isDark: isDark);
-    final series = <DhkpTrendSeries>[];
-    var colorIdx = 0;
-
+    final buckets = <MapEntry<int, List<BlokRecord>>>[];
     for (final dusun in dusunList) {
       final dBloks = dusun.bloks.toSet();
       final dRecs = records.where((r) => dBloks.contains(r.blok)).toList();
       if (dRecs.isEmpty) continue;
-      final agg = _aggregateMonthly(dRecs, tahun: tahun);
-      series.add(
-        DhkpTrendSeries(
-          id: 'dusun:${dusun.number}',
-          label: 'Dusun ${dusun.number}',
-          monthlyNominal: agg.nominal,
-          monthlyCounts: agg.counts,
-          totalNominal: agg.totalNominal,
-          totalCount: agg.totalCount,
-          color: palette[colorIdx % palette.length],
-        ),
-      );
-      colorIdx++;
+      buckets.add(MapEntry(dusun.number, dRecs));
     }
-    return series;
+    return _buildMonthlySeriesFromBuckets<int>(
+      buckets: buckets,
+      idBuilder: (dusunNumber) => 'dusun:$dusunNumber',
+      labelBuilder: (dusunNumber) => 'Dusun $dusunNumber',
+      isDark: isDark,
+      tahun: tahun,
+    );
   }
 
   /// Membangun seri garis tren per Blok.
@@ -655,92 +897,49 @@ class DhkpGrafikAnalytics {
       if (allowedBloks != null && !allowedBloks.contains(r.blok)) continue;
       blokMap.putIfAbsent(r.blok, () => []).add(r);
     }
-
     final sortedBloks = blokMap.keys.toList()..sort();
-    final computed =
-        <
-          ({
-            String blok,
-            String label,
-            int totalNominal,
-            int totalCount,
-            List<int> nominal,
-            List<int> counts,
-          })
-        >[];
-    for (final b in sortedBloks) {
-      final agg = _aggregateMonthly(blokMap[b]!, tahun: tahun);
-      computed.add((
-        blok: b,
-        label: 'Blok ${int.tryParse(b) ?? b}',
-        totalNominal: agg.totalNominal,
-        totalCount: agg.totalCount,
-        nominal: agg.nominal,
-        counts: agg.counts,
-      ));
-    }
 
-    List<
-      ({
-        String blok,
-        String label,
-        int totalNominal,
-        int totalCount,
-        List<int> nominal,
-        List<int> counts,
-      })
-    >
-    selected;
-    if (dusunNumber != null) {
-      selected = computed;
-    } else {
-      switch (mode) {
-        case DhkpAllBlokTrendMode.top5:
-          selected = [...computed]
-            ..sort((a, b) {
-              final cmp = b.totalNominal.compareTo(a.totalNominal);
-              if (cmp != 0) return cmp;
-              final cntCmp = b.totalCount.compareTo(a.totalCount);
-              return cntCmp != 0 ? cntCmp : a.blok.compareTo(b.blok);
-            });
-          selected = selected.take(5).toList();
-        case DhkpAllBlokTrendMode.bottom5:
-          selected = [...computed]
-            ..sort((a, b) {
-              final cmp = a.totalNominal.compareTo(b.totalNominal);
-              if (cmp != 0) return cmp;
-              final cntCmp = a.totalCount.compareTo(b.totalCount);
-              return cntCmp != 0 ? cntCmp : a.blok.compareTo(b.blok);
-            });
-          selected = selected.take(5).toList();
-        case DhkpAllBlokTrendMode.custom:
-          final chosen = computed
-              .where((e) => customBloks.contains(e.blok))
-              .take(maxCustomBloks)
-              .toList();
-          if (chosen.isNotEmpty) {
-            selected = chosen;
-          } else {
-            selected = [...computed]
-              ..sort((a, b) => b.totalNominal.compareTo(a.totalNominal));
-            selected = selected.take(5).toList();
-          }
-      }
-    }
-
-    final palette = trendSeriesPalette(isDark: isDark);
-    return [
-      for (int i = 0; i < selected.length; i++)
-        DhkpTrendSeries(
-          id: 'blok:${selected[i].blok}',
-          label: selected[i].label,
-          monthlyNominal: selected[i].nominal,
-          monthlyCounts: selected[i].counts,
-          totalNominal: selected[i].totalNominal,
-          totalCount: selected[i].totalCount,
-          color: palette[i % palette.length],
-        ),
-    ];
+    return _buildMonthlySeriesFromBuckets<String>(
+      buckets: [for (final b in sortedBloks) MapEntry(b, blokMap[b]!)],
+      idBuilder: (b) => 'blok:$b',
+      labelBuilder: (b) => 'Blok ${int.tryParse(b) ?? b}',
+      isDark: isDark,
+      tahun: tahun,
+      selector: dusunNumber != null
+          ? null
+          : (computed) => switch (mode) {
+              DhkpAllBlokTrendMode.top5 =>
+                ([...computed]..sort((a, b) {
+                      final cmp = b.totalNominal.compareTo(a.totalNominal);
+                      if (cmp != 0) return cmp;
+                      final cntCmp = b.totalCount.compareTo(a.totalCount);
+                      return cntCmp != 0 ? cntCmp : a.key.compareTo(b.key);
+                    }))
+                    .take(5)
+                    .toList(),
+              DhkpAllBlokTrendMode.bottom5 =>
+                ([...computed]..sort((a, b) {
+                      final cmp = a.totalNominal.compareTo(b.totalNominal);
+                      if (cmp != 0) return cmp;
+                      final cntCmp = a.totalCount.compareTo(b.totalCount);
+                      return cntCmp != 0 ? cntCmp : a.key.compareTo(b.key);
+                    }))
+                    .take(5)
+                    .toList(),
+              DhkpAllBlokTrendMode.custom => () {
+                final chosen = computed
+                    .where((e) => customBloks.contains(e.key))
+                    .take(maxCustomBloks)
+                    .toList();
+                if (chosen.isNotEmpty) return chosen;
+                return ([...computed]..sort(
+                      (a, b) => b.totalNominal.compareTo(a.totalNominal),
+                    ))
+                    .take(5)
+                    .toList();
+              }(),
+            },
+    );
   }
 
   /// Membangun seri garis tren per Desa di dalam 1 Kecamatan (maks [maxDesas] = 5 desa).
@@ -753,74 +952,53 @@ class DhkpGrafikAnalytics {
   }) {
     final desaMap = <String, List<BlokRecord>>{};
     for (final r in records) {
-      final d = r.nop.replaceAll(RegExp(r'[^0-9]'), '');
+      final d = r.nop.replaceAll(_nonDigitRegex, '');
       final kel = d.length == 18 ? nopKelurahan(d) : '000';
       desaMap.putIfAbsent(kel, () => []).add(r);
     }
 
-    final computed =
-        <
-          ({
-            String kel,
-            String label,
-            int totalNominal,
-            int totalCount,
-            List<int> nominal,
-            List<int> counts,
-          })
-        >[];
-    for (final entry in desaMap.entries) {
-      final agg = _aggregateMonthly(entry.value, tahun: tahun);
-      computed.add((
-        kel: entry.key,
-        label: formatDesaLabel(entry.key),
-        totalNominal: agg.totalNominal,
-        totalCount: agg.totalCount,
-        nominal: agg.nominal,
-        counts: agg.counts,
-      ));
-    }
+    return _buildMonthlySeriesFromBuckets<String>(
+      buckets: desaMap.entries,
+      idBuilder: (kel) => 'desa:$kel',
+      labelBuilder: formatDesaLabel,
+      isDark: isDark,
+      tahun: tahun,
+      selector: (computed) {
+        if (customDesas.isNotEmpty) {
+          final chosen = computed
+              .where((e) => customDesas.contains(e.key))
+              .take(maxDesas)
+              .toList();
+          if (chosen.isNotEmpty) return chosen;
+        }
+        return ([...computed]
+              ..sort((a, b) => b.totalNominal.compareTo(a.totalNominal)))
+            .take(maxDesas)
+            .toList();
+      },
+    );
+  }
 
-    List<
-      ({
-        String kel,
-        String label,
-        int totalNominal,
-        int totalCount,
-        List<int> nominal,
-        List<int> counts,
-      })
-    >
-    chosen;
-    if (customDesas.isNotEmpty) {
-      chosen = computed
-          .where((e) => customDesas.contains(e.kel))
-          .take(maxDesas)
-          .toList();
-      if (chosen.isEmpty) {
-        chosen = [...computed]
-          ..sort((a, b) => b.totalNominal.compareTo(a.totalNominal));
-        chosen = chosen.take(maxDesas).toList();
-      }
-    } else {
-      chosen = [...computed]
-        ..sort((a, b) => b.totalNominal.compareTo(a.totalNominal));
-      chosen = chosen.take(maxDesas).toList();
+  /// Memilih strategi pengelompokan ([DhkpGroupingStrategy]) yang sesuai dengan
+  /// parameter cakupan aktif.
+  static DhkpGroupingStrategy resolveGroupingStrategy({
+    required bool hasMultiDusun,
+    required bool groupByDusun,
+    int? drillDownDusun,
+    bool seDesaMode = false,
+    bool groupByDesa = false,
+    String singleEntityLabel = 'Se-Desa',
+  }) {
+    if (seDesaMode && drillDownDusun == null) {
+      return SingleEntityGrouping(label: singleEntityLabel);
     }
-
-    final palette = trendSeriesPalette(isDark: isDark);
-    return [
-      for (int i = 0; i < chosen.length; i++)
-        DhkpTrendSeries(
-          id: 'desa:${chosen[i].kel}',
-          label: chosen[i].label,
-          monthlyNominal: chosen[i].nominal,
-          monthlyCounts: chosen[i].counts,
-          totalNominal: chosen[i].totalNominal,
-          totalCount: chosen[i].totalCount,
-          color: palette[i % palette.length],
-        ),
-    ];
+    if (groupByDesa && drillDownDusun == null) {
+      return const DesaGrouping();
+    }
+    if (hasMultiDusun && groupByDusun && drillDownDusun == null) {
+      return const DusunGrouping();
+    }
+    return const BlokGrouping();
   }
 
   static List<DhkpGroupInfo> groupData(
@@ -835,64 +1013,26 @@ class DhkpGrafikAnalytics {
     double Function(DhkpGroupInfo)? sortValueFn,
     bool applySort = true,
   }) {
-    final list = <DhkpGroupInfo>[];
+    final strategy = resolveGroupingStrategy(
+      hasMultiDusun: hasMultiDusun,
+      groupByDusun: groupByDusun,
+      drillDownDusun: drillDownDusun,
+      seDesaMode: seDesaMode,
+      groupByDesa: groupByDesa,
+      singleEntityLabel: singleEntityLabel,
+    );
 
-    if (seDesaMode && drillDownDusun == null) {
-      if (records.isNotEmpty) {
-        list.add(_summarizeGroup(singleEntityLabel, records));
-      }
-      return list;
-    }
-
-    if (groupByDesa && drillDownDusun == null) {
-      final desaMap = <String, List<BlokRecord>>{};
-      for (final r in records) {
-        final d = r.nop.replaceAll(RegExp(r'[^0-9]'), '');
-        final kel = d.length == 18 ? nopKelurahan(d) : '000';
-        desaMap.putIfAbsent(kel, () => []).add(r);
-      }
-      final sortedKels = desaMap.keys.toList()..sort();
-      for (final kel in sortedKels) {
-        list.add(_summarizeGroup(formatDesaLabel(kel), desaMap[kel]!));
-      }
-    } else {
-      // Hanya kelompokkan per Dusun apabila data memang skala Desa (multi-dusun)
-      final effectiveGroupByDusun =
-          hasMultiDusun && groupByDusun && drillDownDusun == null;
-
-      if (effectiveGroupByDusun) {
-        for (final dusun in dusunList) {
-          final dBloks = dusun.bloks.toSet();
-          final dRecs = records.where((r) => dBloks.contains(r.blok)).toList();
-          if (dRecs.isEmpty) continue;
-          list.add(_summarizeGroup('Dusun ${dusun.number}', dRecs));
-        }
-      }
-
-      if (list.isEmpty) {
-        // Kelompokkan per Blok (default otomatis untuk tingkat Dusun, atau saat pilih Semua Blok / drill-down Dusun)
-        final blokMap = <String, List<BlokRecord>>{};
-        for (final r in records) {
-          blokMap.putIfAbsent(r.blok, () => []).add(r);
-        }
-        final sortedBlokKeys = blokMap.keys.toList()..sort();
-
-        for (final b in sortedBlokKeys) {
-          list.add(
-            _summarizeGroup('Blok ${int.tryParse(b) ?? b}', blokMap[b]!),
-          );
-        }
-      }
+    var list = List<DhkpGroupInfo>.of(strategy.group(records));
+    if (list.isEmpty && strategy is DusunGrouping && records.isNotEmpty) {
+      list = List<DhkpGroupInfo>.of(const BlokGrouping().group(records));
     }
 
     if (applySort &&
         sortValueFn != null &&
         sortMode != GrafikSortMode.wilayah) {
-      if (sortMode == GrafikSortMode.tertinggi) {
-        list.sort((a, b) => sortValueFn(b).compareTo(sortValueFn(a)));
-      } else if (sortMode == GrafikSortMode.terendah) {
-        list.sort((a, b) => sortValueFn(a).compareTo(sortValueFn(b)));
-      }
+      list.sort(
+        (a, b) => sortMode.compareValues(sortValueFn(a), sortValueFn(b)),
+      );
     }
 
     return list;
@@ -935,7 +1075,7 @@ class DhkpGrafikAnalytics {
     return slices;
   }
 
-  static List<double>? _validSparkline(List<double> raw) {
+  static List<double>? validSparkline(List<double> raw) {
     if (raw.length < 2) return null;
     var hasNonZero = false;
     var hasVariance = false;
@@ -969,16 +1109,16 @@ class DhkpGrafikAnalytics {
         running = cumulative ? (running + v) : v;
         pts.add(running);
       }
-      final valid = _validSparkline(pts);
+      final valid = validSparkline(pts);
       if (valid != null) return valid;
     }
     if (fallbackGroupValues != null && fallbackGroupValues.length >= 2) {
-      return _validSparkline(fallbackGroupValues.take(12).toList());
+      return validSparkline(fallbackGroupValues.take(12).toList());
     }
     return null;
   }
 
-  static ({String text, bool isFavorable})? _computeDelta({
+  static ({String text, bool isFavorable})? computePeriodDelta({
     required double current,
     required double? previous,
     required String? prevYear,
@@ -1012,18 +1152,10 @@ class DhkpGrafikAnalytics {
     );
   }
 
-  static ({
-    int totalNop,
-    int paidCount,
-    int unpaidCount,
-    int paidNominal,
-    int unpaidNominal,
-    int targetNominal,
-    double lunasNominalPct,
-    double lunasNopPct,
-    int datedCount,
-  })
-  _summarizePeriod(List<BlokRecord> recs, {String? tahun}) {
+  static DhkpPeriodSummary _summarizePeriod(
+    List<BlokRecord> recs, {
+    String? tahun,
+  }) {
     var paidCount = 0;
     var unpaidCount = 0;
     var paidNominal = 0;
@@ -1046,7 +1178,7 @@ class DhkpGrafikAnalytics {
         ? (paidNominal / targetNominal * 100)
         : (unpaidCount == 0 ? (totalNop > 0 ? 100.0 : 0.0) : lunasNopPct);
     final agg = _aggregateMonthly(recs, tahun: tahun);
-    return (
+    return DhkpPeriodSummary(
       totalNop: totalNop,
       paidCount: paidCount,
       unpaidCount: unpaidCount,
@@ -1073,7 +1205,7 @@ class DhkpGrafikAnalytics {
     String? previousYearLabel,
   }) {
     String? deltaText;
-    bool deltaIsFavorable = true;
+    var deltaIsFavorable = true;
     if (previousYearRecords != null &&
         previousYearRecords.isNotEmpty &&
         previousYearLabel != null &&
@@ -1082,7 +1214,7 @@ class DhkpGrafikAnalytics {
         previousYearRecords,
         tahun: previousYearLabel,
       );
-      final delta = _computeDelta(
+      final delta = computePeriodDelta(
         current: achievedPct,
         previous: prev.lunasNominalPct,
         prevYear: previousYearLabel,
@@ -1160,340 +1292,50 @@ class DhkpGrafikAnalytics {
     final groupNopPct = groups?.map((g) => g.lunasNopPct).toList();
     final groupPaidCount = groups?.map((g) => g.lunasNop.toDouble()).toList();
 
-    final paidNominalSpark = _buildMonthlySparkline(
-      agg.nominal,
-      cumulative: true,
-      fallbackGroupValues: groupPaidNominal,
+    final ctx = DhkpHighlightStatsContext(
+      totalNop: totalNop,
+      sudahBayarCount: sudahBayarCount,
+      belumBayarCount: belumBayarCount,
+      sudahBayarNominal: sudahBayarNominal,
+      belumBayarNominal: belumBayarNominal,
+      totalNominalTarget: totalNominalTarget,
+      lunasNominalPct: lunasNominalPct,
+      lunasNopPct: lunasNopPct,
+      primaryTone: primaryTone,
+      secondaryTone: secondaryTone,
+      tertiaryTone: tertiaryTone,
+      monthlyNominal: agg.nominal,
+      monthlyCounts: agg.counts,
+      datedCount: agg.totalCount,
+      previousPeriod: prev,
+      previousYearLabel: previousYearLabel,
+      paidNominalSpark: _buildMonthlySparkline(
+        agg.nominal,
+        cumulative: true,
+        fallbackGroupValues: groupPaidNominal,
+      ),
+      paidCountSpark: _buildMonthlySparkline(
+        agg.counts,
+        cumulative: true,
+        fallbackGroupValues: groupPaidCount,
+      ),
+      monthlyVelocitySpark: _buildMonthlySparkline(
+        agg.nominal,
+        cumulative: false,
+        fallbackGroupValues: groupPaidNominal,
+      ),
+      monthlyCountVelocitySpark: _buildMonthlySparkline(
+        agg.counts,
+        cumulative: false,
+        fallbackGroupValues: groupPaidCount,
+      ),
+      groupTargets: groupTargets,
+      groupUnpaidNominal: groupUnpaidNominal,
+      groupUnpaidCount: groupUnpaidCount,
+      groupPct: groupPct,
+      groupNopPct: groupNopPct,
     );
-    final paidCountSpark = _buildMonthlySparkline(
-      agg.counts,
-      cumulative: true,
-      fallbackGroupValues: groupPaidCount,
-    );
-    final monthlyVelocitySpark = _buildMonthlySparkline(
-      agg.nominal,
-      cumulative: false,
-      fallbackGroupValues: groupPaidNominal,
-    );
-    final monthlyCountVelocitySpark = _buildMonthlySparkline(
-      agg.counts,
-      cumulative: false,
-      fallbackGroupValues: groupPaidCount,
-    );
 
-    switch (activeTab) {
-      case DhkpGrafikTab.pendapatan:
-        final dPaid = _computeDelta(
-          current: sudahBayarNominal.toDouble(),
-          previous: prev?.paidNominal.toDouble(),
-          prevYear: previousYearLabel,
-        );
-        final dTarget = _computeDelta(
-          current: totalNominalTarget.toDouble(),
-          previous: prev?.targetNominal.toDouble(),
-          prevYear: previousYearLabel,
-        );
-        final dUnpaid = _computeDelta(
-          current: belumBayarNominal.toDouble(),
-          previous: prev?.unpaidNominal.toDouble(),
-          prevYear: previousYearLabel,
-          favorableWhenHigher: false,
-        );
-        return [
-          DhkpStatItem(
-            label: 'Pendapatan Masuk',
-            value: formatRupiah(sudahBayarNominal),
-            sub: 'Uang pajak terkumpul',
-            color: primaryTone,
-            icon: Icons.account_balance_wallet_rounded,
-            sparklinePoints: paidNominalSpark,
-            deltaText: dPaid?.text,
-            deltaIsFavorable: dPaid?.isFavorable,
-            numericValue: sudahBayarNominal.toDouble(),
-            animatedValueBuilder: (v) => formatRupiah(v.round()),
-          ),
-          DhkpStatItem(
-            label: 'Total Target',
-            value: 'Rp ${formatShortRupiah(totalNominalTarget)}',
-            sub: 'Ketetapan pokok wilayah',
-            color: secondaryTone,
-            icon: Icons.flag_rounded,
-            sparklinePoints: _validSparkline(groupTargets ?? const []),
-            deltaText: dTarget?.text,
-            deltaIsFavorable: dTarget?.isFavorable,
-            numericValue: totalNominalTarget.toDouble(),
-            animatedValueBuilder: (v) => 'Rp ${formatShortRupiah(v.round())}',
-          ),
-          DhkpStatItem(
-            label: 'Belum Masuk',
-            value: 'Rp ${formatShortRupiah(belumBayarNominal)}',
-            sub: 'Selisih dari target',
-            color: tertiaryTone,
-            icon: Icons.hourglass_bottom_rounded,
-            sparklinePoints: _validSparkline(groupUnpaidNominal ?? const []),
-            deltaText: dUnpaid?.text,
-            deltaIsFavorable: dUnpaid?.isFavorable,
-            numericValue: belumBayarNominal.toDouble(),
-            animatedValueBuilder: (v) => 'Rp ${formatShortRupiah(v.round())}',
-          ),
-        ];
-
-      case DhkpGrafikTab.persentase:
-        final dPct = _computeDelta(
-          current: lunasNominalPct,
-          previous: prev?.lunasNominalPct,
-          prevYear: previousYearLabel,
-          isPercentagePoint: true,
-        );
-        final dNopPct = _computeDelta(
-          current: lunasNopPct,
-          previous: prev?.lunasNopPct,
-          prevYear: previousYearLabel,
-          isPercentagePoint: true,
-        );
-        final remPct = (100 - lunasNominalPct).clamp(0.0, 100.0);
-        final prevRemPct = prev != null
-            ? (100 - prev.lunasNominalPct).clamp(0.0, 100.0)
-            : null;
-        final dRemPct = _computeDelta(
-          current: remPct,
-          previous: prevRemPct,
-          prevYear: previousYearLabel,
-          isPercentagePoint: true,
-          favorableWhenHigher: false,
-        );
-        return [
-          DhkpStatItem(
-            label: 'Capaian Uang (%)',
-            value: '${lunasNominalPct.toStringAsFixed(1)}%',
-            sub: 'Dari total nilai target',
-            color: primaryTone,
-            icon: Icons.percent_rounded,
-            sparklinePoints: paidNominalSpark ?? _validSparkline(groupPct ?? const []),
-            deltaText: dPct?.text,
-            deltaIsFavorable: dPct?.isFavorable,
-            gaugeRatio: (lunasNominalPct / 100).clamp(0.0, 1.0),
-            numericValue: lunasNominalPct,
-            animatedValueBuilder: (v) => '${v.toStringAsFixed(1)}%',
-          ),
-          DhkpStatItem(
-            label: 'Capaian Objek Pajak',
-            value: '${lunasNopPct.toStringAsFixed(1)}%',
-            sub: '$sudahBayarCount dari $totalNop objek',
-            color: primaryTone,
-            icon: Icons.check_circle_outline_rounded,
-            sparklinePoints: paidCountSpark ?? _validSparkline(groupNopPct ?? const []),
-            deltaText: dNopPct?.text,
-            deltaIsFavorable: dNopPct?.isFavorable,
-            gaugeRatio: (lunasNopPct / 100).clamp(0.0, 1.0),
-            numericValue: lunasNopPct,
-            animatedValueBuilder: (v) => '${v.toStringAsFixed(1)}%',
-          ),
-          DhkpStatItem(
-            label: 'Sisa Belum Tercapai',
-            value: '${remPct.toStringAsFixed(1)}%',
-            sub: 'Perlu ditagih',
-            color: tertiaryTone,
-            icon: Icons.timelapse_rounded,
-            sparklinePoints: _validSparkline(
-              (groupPct ?? const []).map((p) => (100 - p).clamp(0.0, 100.0)).toList(),
-            ),
-            deltaText: dRemPct?.text,
-            deltaIsFavorable: dRemPct?.isFavorable,
-            numericValue: remPct,
-            animatedValueBuilder: (v) => '${v.toStringAsFixed(1)}%',
-          ),
-        ];
-
-      case DhkpGrafikTab.belumBayar:
-        final dUnpaid = _computeDelta(
-          current: belumBayarNominal.toDouble(),
-          previous: prev?.unpaidNominal.toDouble(),
-          prevYear: previousYearLabel,
-          favorableWhenHigher: false,
-        );
-        final dUnpaidCount = _computeDelta(
-          current: belumBayarCount.toDouble(),
-          previous: prev?.unpaidCount.toDouble(),
-          prevYear: previousYearLabel,
-          favorableWhenHigher: false,
-        );
-        final unpaidPct = (100 - lunasNominalPct).clamp(0.0, 100.0);
-        final prevUnpaidPct = prev != null
-            ? (100 - prev.lunasNominalPct).clamp(0.0, 100.0)
-            : null;
-        final dUnpaidPct = _computeDelta(
-          current: unpaidPct,
-          previous: prevUnpaidPct,
-          prevYear: previousYearLabel,
-          isPercentagePoint: true,
-          favorableWhenHigher: false,
-        );
-        return [
-          DhkpStatItem(
-            label: 'Tagihan Belum Bayar',
-            value: formatRupiah(belumBayarNominal),
-            sub: 'Total belum lunas',
-            color: tertiaryTone,
-            icon: Icons.pending_actions_rounded,
-            sparklinePoints: _validSparkline(groupUnpaidNominal ?? const []),
-            deltaText: dUnpaid?.text,
-            deltaIsFavorable: dUnpaid?.isFavorable,
-            numericValue: belumBayarNominal.toDouble(),
-            animatedValueBuilder: (v) => formatRupiah(v.round()),
-          ),
-          DhkpStatItem(
-            label: 'Objek Belum Lunas',
-            value: '$belumBayarCount Objek',
-            sub: 'Wajib pajak belum bayar',
-            color: secondaryTone,
-            icon: Icons.person_search_rounded,
-            sparklinePoints: _validSparkline(groupUnpaidCount ?? const []),
-            deltaText: dUnpaidCount?.text,
-            deltaIsFavorable: dUnpaidCount?.isFavorable,
-            numericValue: belumBayarCount.toDouble(),
-            animatedValueBuilder: (v) => '${v.round()} Objek',
-          ),
-          DhkpStatItem(
-            label: 'Persentase Belum Bayar',
-            value: '${unpaidPct.toStringAsFixed(1)}%',
-            sub: 'Dari total target wilayah',
-            color: Colors.red,
-            icon: Icons.pie_chart_rounded,
-            sparklinePoints: _validSparkline(
-              (groupPct ?? const []).map((p) => (100 - p).clamp(0.0, 100.0)).toList(),
-            ),
-            deltaText: dUnpaidPct?.text,
-            deltaIsFavorable: dUnpaidPct?.isFavorable,
-            numericValue: unpaidPct,
-            animatedValueBuilder: (v) => '${v.toStringAsFixed(1)}%',
-          ),
-        ];
-
-      case DhkpGrafikTab.sudahBayar:
-        final avgNom = sudahBayarCount > 0
-            ? (sudahBayarNominal ~/ sudahBayarCount)
-            : 0;
-        final prevAvgNom = (prev != null && prev.paidCount > 0)
-            ? (prev.paidNominal / prev.paidCount)
-            : null;
-        final dPaid = _computeDelta(
-          current: sudahBayarNominal.toDouble(),
-          previous: prev?.paidNominal.toDouble(),
-          prevYear: previousYearLabel,
-        );
-        final dPaidCount = _computeDelta(
-          current: sudahBayarCount.toDouble(),
-          previous: prev?.paidCount.toDouble(),
-          prevYear: previousYearLabel,
-        );
-        final dAvg = _computeDelta(
-          current: avgNom.toDouble(),
-          previous: prevAvgNom,
-          prevYear: previousYearLabel,
-        );
-        return [
-          DhkpStatItem(
-            label: 'Total Sudah Bayar',
-            value: formatRupiah(sudahBayarNominal),
-            sub: 'Uang sudah lunas',
-            color: primaryTone,
-            icon: Icons.task_alt_rounded,
-            sparklinePoints: paidNominalSpark,
-            deltaText: dPaid?.text,
-            deltaIsFavorable: dPaid?.isFavorable,
-            numericValue: sudahBayarNominal.toDouble(),
-            animatedValueBuilder: (v) => formatRupiah(v.round()),
-          ),
-          DhkpStatItem(
-            label: 'Jumlah Objek Lunas',
-            value: '$sudahBayarCount Objek',
-            sub: 'Wajib pajak sudah bayar',
-            color: primaryTone,
-            icon: Icons.receipt_rounded,
-            sparklinePoints: paidCountSpark,
-            deltaText: dPaidCount?.text,
-            deltaIsFavorable: dPaidCount?.isFavorable,
-            numericValue: sudahBayarCount.toDouble(),
-            animatedValueBuilder: (v) => '${v.round()} Objek',
-          ),
-          DhkpStatItem(
-            label: 'Rata-rata Pembayaran',
-            value: 'Rp ${formatShortRupiah(avgNom)}',
-            sub: 'Nilai rata-rata per objek',
-            color: secondaryTone,
-            icon: Icons.calculate_rounded,
-            sparklinePoints: monthlyVelocitySpark,
-            deltaText: dAvg?.text,
-            deltaIsFavorable: dAvg?.isFavorable,
-            numericValue: avgNom.toDouble(),
-            animatedValueBuilder: (v) => 'Rp ${formatShortRupiah(v.round())}',
-          ),
-        ];
-
-      case DhkpGrafikTab.trenBulanan:
-        int peakMonth = 0;
-        int peakVal = 0;
-        for (int i = 0; i < 12; i++) {
-          if (agg.nominal[i] > peakVal) {
-            peakVal = agg.nominal[i];
-            peakMonth = i + 1;
-          }
-        }
-        final peakName = peakMonth > 0
-            ? '${monthNames[peakMonth - 1]} (Rp ${formatShortRupiah(peakVal)})'
-            : '-';
-
-        final dTotal = _computeDelta(
-          current: sudahBayarNominal.toDouble(),
-          previous: prev?.paidNominal.toDouble(),
-          prevYear: previousYearLabel,
-        );
-        final dDated = _computeDelta(
-          current: agg.totalCount.toDouble(),
-          previous: prev?.datedCount.toDouble(),
-          prevYear: previousYearLabel,
-        );
-
-        return [
-          DhkpStatItem(
-            label: 'Bulan Tertinggi',
-            value: peakName,
-            sub: 'Penerimaan terbanyak',
-            color: primaryTone,
-            icon: Icons.trending_up_rounded,
-            sparklinePoints: monthlyVelocitySpark,
-            numericValue: peakMonth > 0 ? peakVal.toDouble() : null,
-            animatedValueBuilder: peakMonth > 0
-                ? (v) =>
-                      '${monthNames[peakMonth - 1]} (Rp ${formatShortRupiah(v.round())})'
-                : null,
-          ),
-          DhkpStatItem(
-            label: 'Pembayaran Tercatat',
-            value: '${agg.totalCount} Objek',
-            sub: 'Memiliki tanggal bayar',
-            color: secondaryTone,
-            icon: Icons.calendar_today_rounded,
-            sparklinePoints: monthlyCountVelocitySpark,
-            deltaText: dDated?.text,
-            deltaIsFavorable: dDated?.isFavorable,
-            numericValue: agg.totalCount.toDouble(),
-            animatedValueBuilder: (v) => '${v.round()} Objek',
-          ),
-          DhkpStatItem(
-            label: 'Total Jan - Des',
-            value: 'Rp ${formatShortRupiah(sudahBayarNominal)}',
-            sub: 'Penerimaan tahun ini',
-            color: primaryTone,
-            icon: Icons.date_range_rounded,
-            sparklinePoints: paidNominalSpark,
-            deltaText: dTotal?.text,
-            deltaIsFavorable: dTotal?.isFavorable,
-            numericValue: sudahBayarNominal.toDouble(),
-            animatedValueBuilder: (v) => 'Rp ${formatShortRupiah(v.round())}',
-          ),
-        ];
-    }
+    return DhkpGrafikTabSpec.of(activeTab).buildHighlightStats(ctx);
   }
 }

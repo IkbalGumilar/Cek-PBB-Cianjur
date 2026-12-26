@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../staff_portal_client.dart';
+import '../ui/app_design_system.dart';
 
 String todayYmd() {
   final now = DateTime.now();
@@ -436,6 +437,162 @@ class WilayahBadge extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Baris komposit pasangan input tanggal Awal–Akhir (dengan judul bagian opsional).
+class MonitoringDateRangeRow extends StatelessWidget {
+  final String? sectionTitle;
+  final TextEditingController startController;
+  final TextEditingController endController;
+  final String startLabel;
+  final String endLabel;
+  final bool required;
+
+  const MonitoringDateRangeRow({
+    super.key,
+    this.sectionTitle,
+    required this.startController,
+    required this.endController,
+    this.startLabel = 'Awal',
+    this.endLabel = 'Akhir',
+    this.required = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final row = Row(
+      children: [
+        Expanded(
+          child: MonitoringDateField(
+            label: startLabel,
+            controller: startController,
+            required: required,
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: MonitoringDateField(
+            label: endLabel,
+            controller: endController,
+            required: required,
+          ),
+        ),
+      ],
+    );
+    if (sectionTitle == null) return row;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [MonitoringSectionTitle(sectionTitle!), row],
+    );
+  }
+}
+
+/// Baris komposit pasangan input Tahun Pajak 4 digit Awal–Akhir.
+class MonitoringYearRangeRow extends StatelessWidget {
+  final String? sectionTitle;
+  final TextEditingController startController;
+  final TextEditingController endController;
+  final String startLabel;
+  final String endLabel;
+
+  const MonitoringYearRangeRow({
+    super.key,
+    this.sectionTitle = 'Tahun Pajak (opsional)',
+    required this.startController,
+    required this.endController,
+    this.startLabel = 'Awal',
+    this.endLabel = 'Akhir',
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final row = Row(
+      children: [
+        Expanded(
+          child: TextField(
+            controller: startController,
+            keyboardType: TextInputType.number,
+            maxLength: 4,
+            decoration: InputDecoration(
+              labelText: startLabel,
+              border: const OutlineInputBorder(),
+              counterText: '',
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: TextField(
+            controller: endController,
+            keyboardType: TextInputType.number,
+            maxLength: 4,
+            decoration: InputDecoration(
+              labelText: endLabel,
+              border: const OutlineInputBorder(),
+              counterText: '',
+            ),
+          ),
+        ),
+      ],
+    );
+    if (sectionTitle == null) return row;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [MonitoringSectionTitle(sectionTitle!), row],
+    );
+  }
+}
+
+/// Panel filter tambahan komposit yang dipakai bersama tab Sudah/Belum Bayar Kolektif.
+class KolektifOptionalFilterFields extends StatelessWidget {
+  final TextEditingController kodeBayarKolektifController;
+  final TextEditingController namaGrupController;
+  final TextEditingController namaKolektorController;
+  final int activeFilterCount;
+
+  const KolektifOptionalFilterFields({
+    super.key,
+    required this.kodeBayarKolektifController,
+    required this.namaGrupController,
+    required this.namaKolektorController,
+    required this.activeFilterCount,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return AppCollapsibleFilterSection(
+      title: 'Filter Tambahan (Opsional)',
+      subtitle: 'Kode Bayar Kolektif, Nama Grup, Nama Kolektor',
+      activeFilterCount: activeFilterCount,
+      children: [
+        const SizedBox(height: 8),
+        TextField(
+          controller: kodeBayarKolektifController,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(
+            labelText: 'Kode Bayar Kolektif',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: namaGrupController,
+          decoration: const InputDecoration(
+            labelText: 'Nama Grup',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: namaKolektorController,
+          decoration: const InputDecoration(
+            labelText: 'Nama Kolektor',
+            border: OutlineInputBorder(),
+          ),
+        ),
+      ],
     );
   }
 }

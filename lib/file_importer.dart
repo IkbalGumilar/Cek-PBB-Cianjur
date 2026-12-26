@@ -4,46 +4,47 @@ import 'package:csv/csv.dart';
 import 'package:excel/excel.dart';
 
 import 'blok_record.dart';
+import 'dhkp/blok_csv_codec.dart';
 import 'dusun_data.dart';
 import 'nop_helper.dart';
 import 'tax_record.dart';
 
-class FileImporter {
-  /// Impor daftar TaxRecord sederhana (hanya NOP). Kompatibel mundur dengan fitur cek massal.
-  static Future<List<TaxRecord>> importFrom(String path) async {
-    final lower = path.toLowerCase();
-    if (lower.endsWith('.txt')) {
-      return _importTxt(path);
-    }
-    if (lower.endsWith('.csv')) {
-      return _importCsv(path);
-    }
-    if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
-      return _importXlsx(path);
-    }
-    throw UnsupportedError('Format file tidak didukung: $path');
+/// Kontrak sumber baris tabular mentah untuk format berkas yang berbeda (CSV, Excel).
+abstract interface class _TabularRowSource {
+  Future<List<List<dynamic>>> readRows(
+    String path, {
+    bool preferFullDhkpSheet = false,
+  });
+}
+
+class _CsvRowSource implements _TabularRowSource {
+  const _CsvRowSource();
+
+  @override
+  Future<List<List<dynamic>>> readRows(
+    String path, {
+    bool preferFullDhkpSheet = false,
+  }) async {
+    final content = await File(path).readAsString();
+    return Csv().decode(content);
   }
+}
 
-  /// Impor lengkap seluruh baris DHKP ke bentuk [BlokRecord] dari file Excel (.xlsx/.xls) atau .csv.
-  ///
-  /// Otomatis memetakan seluruh kolom (Nama WP, NOP, Pokok PBB, Status Bayar, Target Pemda,
-  /// Luas, NJOP, Alamat, RT) dan memvalidasi aturan:
-  /// 1. Pokok PBB >= Rp 2.000.000 otomatis berstatus Target Pemda (isTargetPemda = true).
-  /// 2. Bila terdapat kolom Dusun, otomatis menyusun pemetaan Dusun dinamis di [DusunData].
-  static Future<List<BlokRecord>> importBlokRecordsFrom(String path) async {
-    final lower = path.toLowerCase();
-    List<List<dynamic>> rows;
+class _ExcelRowSource implements _TabularRowSource {
+  const _ExcelRowSource();
 
-    if (lower.endsWith('.csv')) {
-      final content = await File(path).readAsString();
-      rows = Csv().decode(content);
-    } else if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
-      final bytes = await File(path).readAsBytes();
-      final workbook = Excel.decodeBytes(bytes);
-      if (workbook.tables.isEmpty) return [];
+  @override
+  Future<List<List<dynamic>>> readRows(
+    String path, {
+    bool preferFullDhkpSheet = false,
+  }) async {
+    final bytes = await File(path).readAsBytes();
+    final workbook = Excel.decodeBytes(bytes);
+    if (workbook.tables.isEmpty) return const [];
 
+    var sheet = workbook.tables[workbook.tables.keys.first]!;
+    if (preferFullDhkpSheet) {
       // Pilih sheet yang memiliki data tabel lengkap (mis. "Semua NOP" atau sheet pertama yang cocok)
-      Sheet sheet = workbook.tables[workbook.tables.keys.first]!;
       for (final name in workbook.tables.keys) {
         final lowerName = name.toLowerCase();
         if (lowerName.contains('semua nop') ||
@@ -53,16 +54,74 @@ class FileImporter {
           break;
         }
       }
-
-      rows = sheet.rows
-          .map(
-            (row) => row.map((cell) => cell?.value?.toString() ?? '').toList(),
-          )
-          .toList();
-    } else {
-      throw UnsupportedError('Format file tidak didukung: $path');
     }
 
+    return sheet.rows
+        .map((row) => row.map((cell) => cell?.value?.toString() ?? '').toList())
+        .toList();
+  }
+}
+
+/// Pembaca sel terindeks yang mengenkapsulasi pencarian kolom header dan
+/// pengecekan batas indeks baris agar pemetaan kolom tetap ringkas dan aman.
+class _IndexedRowReader {
+  final List<String> _headers;
+
+  _IndexedRowReader(List<dynamic> headerRow)
+    : _headers = headerRow
+          .map((c) => c.toString().trim().toLowerCase())
+          .toList();
+
+  int findColumn(List<String> candidates) {
+    for (final candidate in candidates) {
+      final idx = _headers.indexOf(candidate.toLowerCase());
+      if (idx != -1) return idx;
+    }
+    return -1;
+  }
+
+  String cell(List<dynamic> row, int col, {String fallback = ''}) {
+    if (col < 0 || col >= row.length) return fallback;
+    final value = row[col].toString().trim();
+    return value.isEmpty ? fallback : value;
+  }
+
+  String? nullableCell(List<dynamic> row, int col) {
+    final value = cell(row, col);
+    return value.isEmpty ? null : value;
+  }
+}
+
+class FileImporter {
+  static _TabularRowSource _rowSourceForPath(String path) {
+    final lower = path.toLowerCase();
+    if (lower.endsWith('.csv')) return const _CsvRowSource();
+    if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
+      return const _ExcelRowSource();
+    }
+    throw UnsupportedError('Format file tidak didukung: $path');
+  }
+
+  /// Impor daftar TaxRecord sederhana (hanya NOP). Kompatibel mundur dengan fitur cek massal.
+  static Future<List<TaxRecord>> importFrom(String path) async {
+    if (path.toLowerCase().endsWith('.txt')) {
+      final content = await File(path).readAsString();
+      return importFromText(content);
+    }
+    final rows = await _rowSourceForPath(path).readRows(path);
+    return _extractNopColumn(rows);
+  }
+
+  /// Impor lengkap seluruh baris DHKP ke bentuk [BlokRecord] dari file Excel (.xlsx/.xls) atau .csv.
+  ///
+  /// Otomatis memetakan seluruh kolom (Nama WP, NOP, Pokok PBB, Status Bayar, Target Pemda,
+  /// Luas, NJOP, Alamat, RT) dan memvalidasi aturan:
+  /// 1. Pokok PBB >= Rp 2.000.000 otomatis berstatus Target Pemda (isTargetPemda = true).
+  /// 2. Bila terdapat kolom Dusun, otomatis menyusun pemetaan Dusun dinamis di [DusunData].
+  static Future<List<BlokRecord>> importBlokRecordsFrom(String path) async {
+    final rows = await _rowSourceForPath(
+      path,
+    ).readRows(path, preferFullDhkpSheet: true);
     return _parseBlokRows(rows);
   }
 
@@ -70,61 +129,49 @@ class FileImporter {
     if (rows.isEmpty) return [];
 
     // Cari baris header yang memuat kolom NOP
-    int headerRowIdx = -1;
+    var headerRowIdx = -1;
     for (var i = 0; i < rows.length && i < 15; i++) {
-      final line = rows[i]
-          .map((c) => c.toString().trim().toLowerCase())
-          .toList();
-      if (line.contains('nop')) {
+      final hasNop = rows[i].any(
+        (c) => c.toString().trim().toLowerCase() == 'nop',
+      );
+      if (hasNop) {
         headerRowIdx = i;
         break;
       }
     }
-
     if (headerRowIdx == -1) return [];
 
-    final headers = rows[headerRowIdx]
-        .map((c) => c.toString().trim().toLowerCase())
-        .toList();
-
-    int findCol(List<String> candidates) {
-      for (final c in candidates) {
-        final idx = headers.indexOf(c.toLowerCase());
-        if (idx != -1) return idx;
-      }
-      return -1;
-    }
-
-    final nopCol = findCol(['nop']);
-    final namaCol = findCol(['nama wp', 'nama_wp', 'nama']);
-    final tahunCol = findCol(['tahun bayar', 'tahun_pajak', 'tahun']);
-    final tglCol = findCol([
+    final reader = _IndexedRowReader(rows[headerRowIdx]);
+    final nopCol = reader.findColumn(['nop']);
+    final namaCol = reader.findColumn(['nama wp', 'nama_wp', 'nama']);
+    final tahunCol = reader.findColumn(['tahun bayar', 'tahun_pajak', 'tahun']);
+    final tglCol = reader.findColumn([
       'tanggal bayar',
       'tanggal_pembayaran',
       'tgl bayar',
       'tgl',
     ]);
-    final pokokCol = findCol([
+    final pokokCol = reader.findColumn([
       'jumlah pbb',
       'pokok_tagihan',
       'pokok_ketetapan',
       'pokok',
       'pbb',
     ]);
-    final statusCol = findCol(['status bayar', 'status']);
-    final fotoCol = findCol(['foto', 'nama foto', 'gambar']);
-    final tpCol = findCol(['target pemda', 'target_pemda', 'pemda']);
-    final catatanCol = findCol(['catatan', 'keterangan']);
-    final luasBumiCol = findCol(['luas bumi', 'luas_bumi']);
-    final luasBngCol = findCol(['luas bangunan', 'luas_bangunan']);
-    final njopBumiCol = findCol(['njop bumi', 'njop_bumi']);
-    final njopBngCol = findCol(['njop bangunan', 'njop_bangunan']);
-    final kecCol = findCol(['kecamatan', 'kecamatan_op']);
-    final kelCol = findCol(['kelurahan', 'kelurahan_op']);
-    final almtObjCol = findCol(['alamat objek', 'alamat_op']);
-    final almtWpCol = findCol(['alamat wp', 'alamat_wp']);
-    final rtCol = findCol(['rt objek', 'rt_op', 'rt']);
-    final dusunCol = findCol(['dusun', 'wilayah']);
+    final statusCol = reader.findColumn(['status bayar', 'status']);
+    final fotoCol = reader.findColumn(['foto', 'nama foto', 'gambar']);
+    final tpCol = reader.findColumn(['target pemda', 'target_pemda', 'pemda']);
+    final catatanCol = reader.findColumn(['catatan', 'keterangan']);
+    final luasBumiCol = reader.findColumn(['luas bumi', 'luas_bumi']);
+    final luasBngCol = reader.findColumn(['luas bangunan', 'luas_bangunan']);
+    final njopBumiCol = reader.findColumn(['njop bumi', 'njop_bumi']);
+    final njopBngCol = reader.findColumn(['njop bangunan', 'njop_bangunan']);
+    final kecCol = reader.findColumn(['kecamatan', 'kecamatan_op']);
+    final kelCol = reader.findColumn(['kelurahan', 'kelurahan_op']);
+    final almtObjCol = reader.findColumn(['alamat objek', 'alamat_op']);
+    final almtWpCol = reader.findColumn(['alamat wp', 'alamat_wp']);
+    final rtCol = reader.findColumn(['rt objek', 'rt_op', 'rt']);
+    final dusunCol = reader.findColumn(['dusun', 'wilayah']);
 
     final currentYear = '${DateTime.now().year}';
     final records = <BlokRecord>[];
@@ -132,127 +179,54 @@ class FileImporter {
 
     for (var i = headerRowIdx + 1; i < rows.length; i++) {
       final row = rows[i];
-      if (row.length <= nopCol) continue;
-
-      final rawNop = row[nopCol].toString().trim();
+      final rawNop = reader.cell(row, nopCol);
       final nopDigits = rawNop.replaceAll(RegExp(r'[^0-9]'), '');
       if (nopDigits.length != 18) continue;
 
-      final nama = namaCol != -1 && row.length > namaCol
-          ? row[namaCol].toString().trim()
-          : '';
-      final tahun =
-          tahunCol != -1 &&
-              row.length > tahunCol &&
-              row[tahunCol].toString().trim().isNotEmpty
-          ? row[tahunCol].toString().trim()
-          : currentYear;
-      final tanggal = tglCol != -1 && row.length > tglCol
-          ? row[tglCol].toString().trim()
-          : '';
-      final pokok = pokokCol != -1 && row.length > pokokCol
-          ? row[pokokCol].toString().trim()
-          : '';
-      var status =
-          statusCol != -1 &&
-              row.length > statusCol &&
-              row[statusCol].toString().trim().isNotEmpty
-          ? row[statusCol].toString().trim()
-          : (tanggal.isNotEmpty ? 'Sudah Bayar' : 'Belum Bayar');
+      final detectedPrefix = nopDigits.substring(0, 10);
+      if (activeNopPrefix != detectedPrefix) {
+        activeNopPrefix = detectedPrefix;
+      }
 
-      // Standarisasi status dari format mentah jika ada
+      final nama = reader.cell(row, namaCol);
+      final tahun = reader.cell(row, tahunCol, fallback: currentYear);
+      final tanggal = reader.cell(row, tglCol);
+      final pokok = reader.cell(row, pokokCol);
+      var status = reader.cell(
+        row,
+        statusCol,
+        fallback: tanggal.isNotEmpty ? 'Sudah Bayar' : 'Belum Bayar',
+      );
       if (status.toLowerCase() == 'belum lunas') status = 'Belum Bayar';
       if (status.toLowerCase() == 'lunas') status = 'Sudah Bayar';
 
-      final namaFoto =
-          fotoCol != -1 &&
-              row.length > fotoCol &&
-              row[fotoCol].toString().trim().isNotEmpty
-          ? row[fotoCol].toString().trim()
-          : null;
-
-      final rawTp = tpCol != -1 && row.length > tpCol
-          ? row[tpCol].toString().trim().toLowerCase()
-          : '';
-
       final pokokVal = parseNominalRupiah(pokok);
-
-      // Aturan Target Pemda: Pokok PBB >= Rp 2.000.000 atau bendera eksplisit Target Pemda
       final isTargetPemda =
-          rawTp == '1' ||
-          rawTp == 'true' ||
-          rawTp == 'ya' ||
-          rawTp == 'yes' ||
-          rawTp.contains('target') ||
-          rawTp.contains('pemda') ||
-          (pokokVal >= 2000000);
+          BlokCsvCodec.isTruthyTargetPemda(reader.cell(row, tpCol)) ||
+          pokokVal >= 2000000;
 
-      final catatan = catatanCol != -1 && row.length > catatanCol
-          ? row[catatanCol].toString().trim()
-          : '';
-      final luasBumi = luasBumiCol != -1 && row.length > luasBumiCol
-          ? row[luasBumiCol].toString().trim()
-          : '';
-      final luasBng = luasBngCol != -1 && row.length > luasBngCol
-          ? row[luasBngCol].toString().trim()
-          : '';
-      final njopBumi = njopBumiCol != -1 && row.length > njopBumiCol
-          ? row[njopBumiCol].toString().trim()
-          : '';
-      final njopBng = njopBngCol != -1 && row.length > njopBngCol
-          ? row[njopBngCol].toString().trim()
-          : '';
-      if (nopDigits.length == 18) {
-        final detectedPrefix = nopDigits.substring(0, 10);
-        if (activeNopPrefix != detectedPrefix) {
-          activeNopPrefix = detectedPrefix;
-        }
-      }
-
-      final rawKec =
-          kecCol != -1 &&
-              row.length > kecCol &&
-              row[kecCol].toString().trim().isNotEmpty
-          ? row[kecCol].toString().trim()
-          : '';
-      final kec = rawKec.isNotEmpty
-          ? rawKec
-          : (nopDigits.length == 18
-                ? lookupKecamatanName(nopKecamatan(nopDigits))
-                : activeKecamatanName);
-
-      final rawKel =
-          kelCol != -1 &&
-              row.length > kelCol &&
-              row[kelCol].toString().trim().isNotEmpty
-          ? row[kelCol].toString().trim()
-          : '';
-      final kel = rawKel.isNotEmpty
-          ? rawKel
-          : (nopDigits.length == 18
-                ? lookupKelurahanName(
-                    nopKelurahan(nopDigits),
-                    kecamatanCode: nopKecamatan(nopDigits),
-                  )
-                : activeDesaName);
-      final almtObj = almtObjCol != -1 && row.length > almtObjCol
-          ? row[almtObjCol].toString().trim()
-          : '';
-      final almtWp = almtWpCol != -1 && row.length > almtWpCol
-          ? row[almtWpCol].toString().trim()
-          : '';
-      final rtObj = rtCol != -1 && row.length > rtCol
-          ? row[rtCol].toString().trim()
-          : '';
+      final kec = reader.cell(
+        row,
+        kecCol,
+        fallback: lookupKecamatanName(nopKecamatan(nopDigits)),
+      );
+      final kel = reader.cell(
+        row,
+        kelCol,
+        fallback: lookupKelurahanName(
+          nopKelurahan(nopDigits),
+          kecamatanCode: nopKecamatan(nopDigits),
+        ),
+      );
 
       // Deteksi dusun bila ada di baris
-      if (dusunCol != -1 && row.length > dusunCol) {
-        final dStr = row[dusunCol].toString();
-        final dDigits = dStr.replaceAll(RegExp(r'[^0-9]'), '');
-        final dNum = int.tryParse(dDigits);
+      final dStr = reader.cell(row, dusunCol);
+      if (dStr.isNotEmpty) {
+        final dNum = int.tryParse(dStr.replaceAll(RegExp(r'[^0-9]'), ''));
         if (dNum != null && dNum > 0) {
-          final blok = nopBlok(nopDigits);
-          dusunBlockMap.putIfAbsent(dNum, () => <String>{}).add(blok);
+          dusunBlockMap.putIfAbsent(dNum, () => <String>{}).add(
+            nopBlok(nopDigits),
+          );
         }
       }
 
@@ -266,18 +240,18 @@ class FileImporter {
           tanggalBayar: tanggal,
           jumlahPbb: cleanNominalRupiah(pokok),
           statusBayar: status,
-          namaFoto: namaFoto,
+          namaFoto: reader.nullableCell(row, fotoCol),
           isTargetPemda: isTargetPemda,
-          catatan: catatan,
-          luasBumi: luasBumi,
-          luasBangunan: luasBng,
-          njopBumi: njopBumi,
-          njopBangunan: njopBng,
+          catatan: reader.cell(row, catatanCol),
+          luasBumi: reader.cell(row, luasBumiCol),
+          luasBangunan: reader.cell(row, luasBngCol),
+          njopBumi: reader.cell(row, njopBumiCol),
+          njopBangunan: reader.cell(row, njopBngCol),
           kecamatan: kec,
           kelurahan: kel,
-          alamatObjek: almtObj,
-          alamatWp: almtWp,
-          rtObjek: rtObj,
+          alamatObjek: reader.cell(row, almtObjCol),
+          alamatWp: reader.cell(row, almtWpCol),
+          rtObjek: reader.cell(row, rtCol),
         ),
       );
     }
@@ -294,32 +268,9 @@ class FileImporter {
     return records;
   }
 
-  static Future<List<TaxRecord>> _importTxt(String path) async {
-    final content = await File(path).readAsString();
-    return importFromText(content);
-  }
-
   static List<TaxRecord> importFromText(String content) {
     final tokens = content.split(RegExp(r'[,\n\r]+'));
     return _toRecords(tokens);
-  }
-
-  static Future<List<TaxRecord>> _importCsv(String path) async {
-    final content = await File(path).readAsString();
-    final rows = Csv().decode(content);
-    return _extractNopColumn(rows);
-  }
-
-  static Future<List<TaxRecord>> _importXlsx(String path) async {
-    final bytes = await File(path).readAsBytes();
-    final workbook = Excel.decodeBytes(bytes);
-    if (workbook.tables.isEmpty) return [];
-
-    final sheet = workbook.tables[workbook.tables.keys.first]!;
-    final rows = sheet.rows
-        .map((row) => row.map((cell) => cell?.value?.toString() ?? '').toList())
-        .toList();
-    return _extractNopColumn(rows);
   }
 
   static List<TaxRecord> _extractNopColumn(List<List<dynamic>> rows) {
@@ -327,22 +278,19 @@ class FileImporter {
 
     var nopColumn = 0;
     var startRow = 0;
-    final firstRow = rows.first
+    final headerIndex = rows.first
         .map((c) => c.toString().trim().toLowerCase())
-        .toList();
-    final headerIndex = firstRow.indexWhere((c) => c == 'nop');
+        .toList()
+        .indexWhere((c) => c == 'nop');
     if (headerIndex != -1) {
       nopColumn = headerIndex;
       startRow = 1;
     }
 
-    final tokens = <String>[];
-    for (var i = startRow; i < rows.length; i++) {
-      final row = rows[i];
-      if (nopColumn < row.length) {
-        tokens.add(row[nopColumn].toString());
-      }
-    }
+    final tokens = <String>[
+      for (var i = startRow; i < rows.length; i++)
+        if (nopColumn < rows[i].length) rows[i][nopColumn].toString(),
+    ];
     return _toRecords(tokens);
   }
 

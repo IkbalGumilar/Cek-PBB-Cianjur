@@ -3,7 +3,69 @@ import 'package:material_ui/material_ui.dart';
 import '../staff_portal_client.dart';
 import '../ui/app_design_system.dart';
 import 'monitoring_form_fields.dart';
-import 'monitoring_tab_scaffold.dart';
+import 'monitoring_tab_base.dart';
+
+class _BelumBayarQuery implements IMonitoringReportQuery {
+  final String tglCutoff;
+  final String tahunAwal;
+  final String tahunAkhir;
+  final String nop;
+  final String namaWp;
+  final String kodeBayarIndividu;
+  final String bukuMin;
+  final String bukuMax;
+  final String kelurahan;
+  final String kecamatan;
+
+  const _BelumBayarQuery({
+    required this.tglCutoff,
+    required this.tahunAwal,
+    required this.tahunAkhir,
+    required this.nop,
+    required this.namaWp,
+    required this.kodeBayarIndividu,
+    required this.bukuMin,
+    required this.bukuMax,
+    required this.kelurahan,
+    required this.kecamatan,
+  });
+
+  @override
+  String? validate() {
+    if (tglCutoff.isEmpty) {
+      return 'Tanggal Cutoff Belum Bayar wajib diisi.';
+    }
+    return null;
+  }
+
+  @override
+  Map<String, String> toExportParams() => {
+    'tahun_1': tahunAwal,
+    'tahun_2': tahunAkhir,
+    'nop': nop,
+    'nama_wp': namaWp,
+    'bank': '',
+    'merchant': '',
+    'mitrabank': '',
+    'st': '2',
+    'tgl_pembayaran_1': '',
+    'tgl_pembayaran_2': '',
+    'kec': kecamatan,
+    'kel': kelurahan,
+    'buku_1': bukuMin,
+    'buku_2': bukuMax,
+    'tgl_pelimpahan_1': '',
+    'tgl_pelimpahan_2': '',
+    'kode_bayar_individu': kodeBayarIndividu,
+    'kode_bayar_kolektif': '',
+    'va': '',
+    'qris': '',
+    'tgl_cutoff': tglCutoff,
+    'operator': '',
+    'exp': '',
+    'LBL_KEL': 'Desa/Kelurahan',
+  };
+}
 
 /// Tab "Belum Bayar" — replika field-per-field dari tab kedua Monitoring
 /// Wilayah asli.
@@ -15,55 +77,46 @@ class TabBelumBayar extends StatefulWidget {
   State<TabBelumBayar> createState() => _TabBelumBayarState();
 }
 
-class _TabBelumBayarState extends State<TabBelumBayar> {
-  final _tglCutoff = TextEditingController(text: todayYmd());
-  final _tahunAwal = TextEditingController();
-  final _tahunAkhir = TextEditingController();
-  final _nop = TextEditingController();
-  final _namaWp = TextEditingController();
-  final _kodeBayarIndividu = TextEditingController();
-  String _buku = 'semua';
-  late String _kelurahan = widget.client.activeKelurahanCode;
-  String get _kecamatan => widget.client.activeKecamatanCode;
+class _TabBelumBayarState extends BaseMonitoringTabState<TabBelumBayar> {
+  static const _config = MonitoringTabConfig(
+    reportTitle: 'Belum Bayar',
+    excelQueueFunctionName: 'loadDataDownloadExcelBelumBayar',
+    toExcelFunctionName: 'toExcelBelumBayar',
+    queryName: 'Belum_Bayar',
+    st: 2,
+  );
 
-  int get _activeOptionalCount {
-    var count = 0;
-    for (final c in [
-      _tahunAwal,
-      _tahunAkhir,
-      _nop,
-      _namaWp,
-      _kodeBayarIndividu,
-    ]) {
-      if (c.text.trim().isNotEmpty) count++;
-    }
-    if (_buku != 'semua') count++;
-    return count;
+  late final TextEditingController _tglCutoff;
+  late final TextEditingController _tahunAwal;
+  late final TextEditingController _tahunAkhir;
+  late final TextEditingController _nop;
+  late final TextEditingController _namaWp;
+  late final TextEditingController _kodeBayarIndividu;
+  String _buku = 'semua';
+
+  @override
+  StaffPortalClient get client => widget.client;
+
+  @override
+  MonitoringTabConfig get tabConfig => _config;
+
+  @override
+  void initControllers() {
+    _tglCutoff = registerController(text: todayYmd());
+    _tahunAwal = registerController(optional: true);
+    _tahunAkhir = registerController(optional: true);
+    _nop = registerController(optional: true);
+    _namaWp = registerController(optional: true);
+    _kodeBayarIndividu = registerController(optional: true);
   }
 
   @override
-  void dispose() {
-    for (final c in [
-      _tglCutoff,
-      _tahunAwal,
-      _tahunAkhir,
-      _nop,
-      _namaWp,
-      _kodeBayarIndividu,
-    ]) {
-      c.dispose();
-    }
-    super.dispose();
-  }
+  int get extraActiveOptionalCount => _buku != 'semua' ? 1 : 0;
 
-  Future<MonitoringTableResult?> _fetch() async {
-    if (_tglCutoff.text.isEmpty) {
-      return const MonitoringTableResult(
-        errorMessage: 'Tanggal Cutoff Belum Bayar wajib diisi.',
-      );
-    }
+  @override
+  _BelumBayarQuery buildQuery() {
     final (bukuMin, bukuMax) = BukuDropdown.rangeFor(_buku);
-    return widget.client.fetchBelumBayar(
+    return _BelumBayarQuery(
       tglCutoff: _tglCutoff.text,
       tahunAwal: _tahunAwal.text.trim(),
       tahunAkhir: _tahunAkhir.text.trim(),
@@ -72,132 +125,76 @@ class _TabBelumBayarState extends State<TabBelumBayar> {
       kodeBayarIndividu: _kodeBayarIndividu.text.trim(),
       bukuMin: bukuMin,
       bukuMax: bukuMax,
-      kelurahan: _kelurahan,
-      kecamatan: _kecamatan,
+      kelurahan: kelurahan,
+      kecamatan: kecamatan,
     );
-  }
-
-  Map<String, String> _getExportParams() {
-    final (bukuMin, bukuMax) = BukuDropdown.rangeFor(_buku);
-    return {
-      'tahun_1': _tahunAwal.text.trim(),
-      'tahun_2': _tahunAkhir.text.trim(),
-      'nop': _nop.text.trim(),
-      'nama_wp': _namaWp.text.trim(),
-      'bank': '',
-      'merchant': '',
-      'st': '2',
-      'tgl_pembayaran_1': '',
-      'tgl_pembayaran_2': '',
-      'kec': _kecamatan,
-      'kel': _kelurahan,
-      'buku_1': bukuMin,
-      'buku_2': bukuMax,
-      'tgl_pelimpahan_1': '',
-      'tgl_pelimpahan_2': '',
-      'kode_bayar_individu': _kodeBayarIndividu.text.trim(),
-      'kode_bayar_kolektif': '',
-      'va': '',
-      'qris': '',
-      'tgl_cutoff': _tglCutoff.text,
-      'operator': '',
-      'LBL_KEL': 'Desa/Kelurahan',
-    };
   }
 
   @override
-  Widget build(BuildContext context) {
-    return MonitoringTabScaffold(
-      reportTitle: 'Belum Bayar',
-      client: widget.client,
-      excelQueueFunctionName: 'loadDataDownloadExcelBelumBayar',
-      toExcelFunctionName: 'toExcelBelumBayar',
-      queryName: 'Belum_Bayar',
-      st: 2,
-      getExportParams: _getExportParams,
-      onFetch: _fetch,
-      formBuilder: (context, loading) => [
-        const MonitoringSectionTitle('Wilayah Desa / Kelurahan'),
-        DesaKelurahanDropdown(
-          client: widget.client,
-          value: _kelurahan,
-          onChanged: (v) => setState(() => _kelurahan = v),
-        ),
-        const MonitoringSectionTitle('Tanggal Cutoff Belum Bayar'),
-        MonitoringDateField(
-          label: 'Tanggal Cutoff',
-          controller: _tglCutoff,
-          required: true,
-        ),
-        const SizedBox(height: 12),
-        AppCollapsibleFilterSection(
-          title: 'Filter Tambahan (Opsional)',
-          subtitle: 'Tahun Pajak, Buku, NOP, Nama WP, Kode Bayar',
-          activeFilterCount: _activeOptionalCount,
-          children: [
-            const MonitoringSectionTitle('Tahun Pajak (opsional)'),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _tahunAwal,
-                    keyboardType: TextInputType.number,
-                    maxLength: 4,
-                    decoration: const InputDecoration(
-                      labelText: 'Awal',
-                      border: OutlineInputBorder(),
-                      counterText: '',
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: TextField(
-                    controller: _tahunAkhir,
-                    keyboardType: TextInputType.number,
-                    maxLength: 4,
-                    decoration: const InputDecoration(
-                      labelText: 'Akhir',
-                      border: OutlineInputBorder(),
-                      counterText: '',
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const MonitoringSectionTitle('Filter lainnya (opsional)'),
-            BukuDropdown(
-              value: _buku,
-              onChanged: (v) => setState(() => _buku = v),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _nop,
-              decoration: const InputDecoration(
-                labelText: 'NOP',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _namaWp,
-              decoration: const InputDecoration(
-                labelText: 'Nama WP',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _kodeBayarIndividu,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(
-                labelText: 'Kode Bayar',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
-        ),
-      ],
+  Future<MonitoringTableResult?> executeFetch(_BelumBayarQuery query) {
+    return client.fetchBelumBayar(
+      tglCutoff: query.tglCutoff,
+      tahunAwal: query.tahunAwal,
+      tahunAkhir: query.tahunAkhir,
+      nop: query.nop,
+      namaWp: query.namaWp,
+      kodeBayarIndividu: query.kodeBayarIndividu,
+      bukuMin: query.bukuMin,
+      bukuMax: query.bukuMax,
+      kelurahan: query.kelurahan,
+      kecamatan: query.kecamatan,
     );
   }
+
+  @override
+  List<Widget> buildFormFields(BuildContext context, bool loading) => [
+    const MonitoringSectionTitle('Tanggal Cutoff Belum Bayar'),
+    MonitoringDateField(
+      label: 'Tanggal Cutoff',
+      controller: _tglCutoff,
+      required: true,
+    ),
+    const SizedBox(height: 12),
+    AppCollapsibleFilterSection(
+      title: 'Filter Tambahan (Opsional)',
+      subtitle: 'Tahun Pajak, Buku, NOP, Nama WP, Kode Bayar',
+      activeFilterCount: activeOptionalCount,
+      children: [
+        MonitoringYearRangeRow(
+          startController: _tahunAwal,
+          endController: _tahunAkhir,
+        ),
+        const MonitoringSectionTitle('Filter lainnya (opsional)'),
+        BukuDropdown(
+          value: _buku,
+          onChanged: (v) => setState(() => _buku = v),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _nop,
+          decoration: const InputDecoration(
+            labelText: 'NOP',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _namaWp,
+          decoration: const InputDecoration(
+            labelText: 'Nama WP',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _kodeBayarIndividu,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(
+            labelText: 'Kode Bayar',
+            border: OutlineInputBorder(),
+          ),
+        ),
+      ],
+    ),
+  ];
 }

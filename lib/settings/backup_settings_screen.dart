@@ -3,18 +3,15 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../blok_backup_scheduler.dart';
-import '../blok_data_store.dart';
-import '../dkhp_package_helper.dart';
 import '../google_auth_service.dart';
 import '../google_drive_backup_policy.dart';
-import '../cloud_sync/google_account_sync_service.dart';
 import '../google_drive_picker_dialog.dart';
 import '../incoming_file_service.dart';
-import '../native_file_helper.dart';
 import '../unity_lerp_widgets.dart';
 import '../user_friendly_error.dart';
+import 'backup_operations_coordinator.dart';
 import 'google_drive_settings_dialogs.dart';
+import 'settings_components.dart';
 
 /// Halaman terpisah untuk pengaturan Pencadangan Data DHKP.
 class BackupSettingsScreen extends StatelessWidget {
@@ -22,14 +19,9 @@ class BackupSettingsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Pencadangan Data')),
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: const [BackupSettingsSection()],
-        ),
-      ),
+    return const SettingsPageScaffold(
+      title: 'Pencadangan Data',
+      children: [BackupSettingsSection()],
     );
   }
 }
@@ -52,34 +44,12 @@ class BackupSettingsSection extends StatefulWidget {
 }
 
 class _BackupSettingsSectionState extends State<BackupSettingsSection> {
-  int _frequencyDays = 1;
-  String _googleAccount = '';
-  String _googleDisplayName = '';
-  String _googlePhotoUrl = '';
-  bool _overCellular = true;
-  String _dhkpFingerprint = '';
-  int _totalNop = 0;
-  int _changedNopCount = 0;
-  DateTime? _lastBackupTime;
-  int? _lastBackupSize;
-  List<File> _localBackups = const [];
+  final BackupOperationsCoordinator _coordinator =
+      const BackupOperationsCoordinator();
+
+  BackupSettingsSnapshot _snapshot = const BackupSettingsSnapshot();
   bool _isBackingUp = false;
   String _busyMessage = '';
-
-  static const List<String> _monthNames = [
-    'Januari',
-    'Februari',
-    'Maret',
-    'April',
-    'Mei',
-    'Juni',
-    'Juli',
-    'Agustus',
-    'September',
-    'Oktober',
-    'November',
-    'Desember',
-  ];
 
   @override
   void initState() {
@@ -88,138 +58,49 @@ class _BackupSettingsSectionState extends State<BackupSettingsSection> {
   }
 
   Future<void> _loadBackupSettings() async {
-    final scheduler = BlokBackupScheduler.instance;
-    final freq = await scheduler.getFrequencyDays();
-    final acc = await scheduler.getGoogleAccount();
-    final name = await scheduler.getGoogleDisplayName();
-    final photo = await scheduler.getGooglePhotoUrl();
-    final cell = await scheduler.getOverCellular();
-    final records = await BlokDataStore.instance.loadAll();
-    final fingerprint = DhkpPackageHelper.computeDhkpFingerprint(records);
-    final changedCount = DhkpPackageHelper.extractChangedRecords(
-      records,
-    ).length;
-    final lastTime = await scheduler.getLastBackupTime();
-    final lastSize = await scheduler.getLastBackupSize();
-    final localFiles = await scheduler.getLocalBackups();
+    final snapshot = await _coordinator.loadSnapshot();
     if (!mounted) return;
-    setState(() {
-      _frequencyDays = freq;
-      _googleAccount = acc;
-      _googleDisplayName = name;
-      _googlePhotoUrl = photo;
-      _overCellular = cell;
-      _dhkpFingerprint = fingerprint;
-      _totalNop = records.length;
-      _changedNopCount = changedCount;
-      _lastBackupTime = lastTime;
-      _lastBackupSize = lastSize;
-      _localBackups = localFiles;
-    });
+    setState(() => _snapshot = snapshot);
   }
 
   static String frequencyLabel(int days) =>
       BackupSettingsSection.frequencyLabel(days);
 
-  String _formatBackupDate(DateTime? dt) {
-    if (dt == null) return 'Belum pernah dicadangkan';
-    final d = dt.day;
-    final m = _monthNames[dt.month - 1];
-    final y = dt.year;
-    final hh = dt.hour.toString().padLeft(2, '0');
-    final mm = dt.minute.toString().padLeft(2, '0');
-    return '$d $m $y, $hh.$mm';
-  }
-
-  String _formatBackupFileSize(int bytes) {
-    if (bytes < 1024) return '$bytes B';
-    final kb = bytes / 1024;
-    if (kb < 1024) return '${kb.toStringAsFixed(1)} KB';
-    final mb = kb / 1024;
-    return '${mb.toStringAsFixed(2)} MB';
-  }
-
   Future<void> _performBackup({bool enforcePreviousDhkpMatch = true}) async {
     setState(() {
       _isBackingUp = true;
-      _busyMessage = _googleAccount.isNotEmpty
+      _busyMessage = _snapshot.googleAccount.isNotEmpty
           ? 'Mengecek & menggabungkan data terbaru dari perangkat lain...'
           : 'Menyimpan cadangan perubahan DHKP...';
     });
-    try {
-      if (_googleAccount.isNotEmpty) {
-        await BlokBackupScheduler.instance.checkAndMergeCloudUpdatesIfNeeded(
-          force: true,
-        );
-        if (mounted) {
-          setState(() {
-            _busyMessage = 'Menyimpan cadangan perubahan DHKP...';
-          });
-        }
-      }
-      final file = await BlokBackupScheduler.instance.performBackup(
-        enforcePreviousDhkpMatch: enforcePreviousDhkpMatch,
-      );
-      await _loadBackupSettings();
-      if (!mounted) return;
-      if (file != null) {
-        final size = file.existsSync() ? file.lengthSync() : 0;
-        final sizeText = _formatBackupFileSize(size);
-        String cloudInfo = '';
-        if (_googleAccount.isNotEmpty) {
-          if (mounted) {
-            setState(() {
-              _busyMessage = 'Mengunggah berkas cadangan ke Google Drive...';
-            });
-          }
-          try {
-            final mainFolderId = await GoogleDriveService.instance
-                .ensureDedicatedFolder();
-            final backupFolderId = await GoogleDriveService.instance
-                .ensureBackupSubfolder(parentFolderId: mainFolderId);
-            final uploadedFileId = await GoogleDriveService.instance.uploadFile(
-              file: file,
-              folderId: backupFolderId,
-            );
-            if (uploadedFileId != null && uploadedFileId.isNotEmpty) {
-              await BlokBackupScheduler.instance.recordUploadedCloudFile(
-                fileId: uploadedFileId,
-                modifiedTime: DateTime.now(),
-              );
-              cloudInfo =
-                  '\nDisinkronkan ke Google Drive ($_googleAccount/backup)';
-            } else {
-              cloudInfo =
-                  '\n(Tersimpan di perangkat, gagal unggah ke Google Drive)';
-            }
-          } catch (cloudErr) {
-            cloudInfo =
-                '\n(Tersimpan di perangkat, kendala Drive: ${friendlyErrorMessage(cloudErr, fallback: 'Gagal mengunggah ke Google Drive.')})';
-          }
-        }
-        if (!mounted) return;
+
+    final result = await _coordinator.performBackup(
+      googleAccount: _snapshot.googleAccount,
+      enforcePreviousDhkpMatch: enforcePreviousDhkpMatch,
+      onProgress: (msg) {
+        if (mounted) setState(() => _busyMessage = msg);
+      },
+    );
+
+    await _loadBackupSettings();
+    if (!mounted) return;
+    setState(() {
+      _isBackingUp = false;
+      _busyMessage = '';
+    });
+
+    switch (result) {
+      case BackupExecutionSuccess(:final fileSizeBytes, :final cloudStatusSuffix):
+        final sizeText = _coordinator.formatBackupFileSize(fileSizeBytes);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Cadangan data DHKP berhasil disimpan ($sizeText).$cloudInfo',
+              'Cadangan data DHKP berhasil disimpan ($sizeText).$cloudStatusSuffix',
             ),
             backgroundColor: Colors.green[800],
           ),
         );
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Gagal membuat berkas cadangan.')),
-        );
-      }
-    } on DhkpBackupValidationException catch (e) {
-      if (mounted) {
-        setState(() {
-          _isBackingUp = false;
-          _busyMessage = '';
-        });
-      }
-      if (!mounted) return;
-      if (enforcePreviousDhkpMatch && e.message.contains('berbeda')) {
+      case BackupExecutionDhkpMismatch():
         final startNew = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -244,30 +125,13 @@ class _BackupSettingsSectionState extends State<BackupSettingsSection> {
         if (startNew == true && mounted) {
           await _performBackup(enforcePreviousDhkpMatch: false);
         }
-        return;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(e.message),
-          backgroundColor: Colors.red[800],
-        ),
-      );
-    } catch (e) {
-      if (mounted) {
+      case BackupExecutionFailure(:final message, :final isErrorStyle):
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Gagal membuat cadangan: ${friendlyErrorMessage(e)}'),
-            backgroundColor: Colors.red[800],
+            content: Text(message),
+            backgroundColor: isErrorStyle ? Colors.red[800] : null,
           ),
         );
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          _isBackingUp = false;
-          _busyMessage = '';
-        });
-      }
     }
   }
 
@@ -321,109 +185,57 @@ class _BackupSettingsSectionState extends State<BackupSettingsSection> {
       _isBackingUp = true;
       _busyMessage = 'Memulihkan & mencocokkan berkas DHKP...';
     });
-    try {
-      int count;
-      if (password == null) {
-        final masterKey = await GoogleAccountSyncService.instance
-            .getOrCreateBackupMasterKey();
-        if (masterKey != null && masterKey.isNotEmpty) {
-          try {
-            count = await BlokDataStore.instance.importCsv(
-              path,
-              password: masterKey,
-              requireBaseDhkp: true,
-            );
-          } on DkhpPasswordException {
-            // Fallback untuk cadangan lama (sebelum Master Key akun Google)
-            // atau berkas .dkhp dengan sandi manual.
-            count = await BlokDataStore.instance.importCsv(
-              path,
-              requireBaseDhkp: true,
-            );
-          }
-        } else {
-          count = await BlokDataStore.instance.importCsv(
-            path,
-            requireBaseDhkp: true,
-          );
-        }
-      } else {
-        count = await BlokDataStore.instance.importCsv(
-          path,
-          password: password,
-          requireBaseDhkp: true,
-        );
-      }
-      await _loadBackupSettings();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Berhasil memulihkan $count data DHKP.'),
-          backgroundColor: Colors.green[800],
-        ),
-      );
-    } on DkhpPasswordException {
-      if (mounted) {
-        setState(() {
-          _isBackingUp = false;
-          _busyMessage = '';
-        });
-      }
-      if (!mounted) return;
-      final enteredPassword = await IncomingFileService.promptBackupPassword(
-        context,
-      );
-      if (enteredPassword != null && enteredPassword.isNotEmpty && mounted) {
-        await _restoreFromFilePath(path, password: enteredPassword);
-      }
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Gagal memulihkan cadangan: ${friendlyErrorMessage(e)}',
+
+    final result = await _coordinator.restoreFromFile(path, password: password);
+    if (!mounted) return;
+
+    setState(() {
+      _isBackingUp = false;
+      _busyMessage = '';
+    });
+
+    switch (result) {
+      case RestoreExecutionSuccess(:final restoredCount):
+        await _loadBackupSettings();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Berhasil memulihkan $restoredCount data DHKP.'),
+            backgroundColor: Colors.green[800],
           ),
-          backgroundColor: Colors.red[800],
-        ),
-      );
-    } finally {
-      if (mounted) {
-        setState(() {
-          _isBackingUp = false;
-          _busyMessage = '';
-        });
-      }
+        );
+      case RestoreExecutionPasswordRequired():
+        final enteredPassword = await IncomingFileService.promptBackupPassword(
+          context,
+        );
+        if (enteredPassword != null && enteredPassword.isNotEmpty && mounted) {
+          await _restoreFromFilePath(path, password: enteredPassword);
+        }
+      case RestoreExecutionFailure(:final message):
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(message), backgroundColor: Colors.red[800]),
+        );
     }
   }
 
   Future<void> _showFrequencyDialog() async {
     const options = [1, 7, 14, 30, 0];
-    final chosen = await showDialog<int>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Frekuensi Cadangan Otomatis'),
-        content: RadioGroup<int>(
-          groupValue: _frequencyDays,
-          onChanged: (val) => Navigator.of(ctx).pop(val),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: options
-                .map(
-                  (days) => RadioListTile<int>(
-                    title: Text(frequencyLabel(days)),
-                    value: days,
-                  ),
-                )
-                .toList(),
-          ),
-        ),
-      ),
+    final chosen = await showSettingsRadioDialog<int>(
+      context,
+      title: 'Frekuensi Cadangan Otomatis',
+      groupValue: _snapshot.frequencyDays,
+      options: options
+          .map(
+            (days) => SettingsRadioOption<int>(
+              value: days,
+              title: frequencyLabel(days),
+            ),
+          )
+          .toList(),
     );
-    if (chosen != null && chosen != _frequencyDays) {
-      await BlokBackupScheduler.instance.setFrequencyDays(chosen);
-      if (mounted) {
-        setState(() => _frequencyDays = chosen);
-      }
+    if (chosen != null && chosen != _snapshot.frequencyDays) {
+      await _coordinator.setFrequencyDays(chosen);
+      await _loadBackupSettings();
     }
   }
 
@@ -431,92 +243,75 @@ class _BackupSettingsSectionState extends State<BackupSettingsSection> {
     final result = await showDialog<String>(
       context: context,
       builder: (ctx) => GoogleAccountDialog(
-        initialEmail: _googleAccount,
-        initialDisplayName: _googleDisplayName,
-        initialPhotoUrl: _googlePhotoUrl,
+        initialEmail: _snapshot.googleAccount,
+        initialDisplayName: _snapshot.googleDisplayName,
+        initialPhotoUrl: _snapshot.googlePhotoUrl,
       ),
     );
 
     if (result == null || result == 'cancel') return;
 
     if (result == 'remove') {
-      await GoogleAuthService.instance.signOut();
+      await _coordinator.disconnectGoogleAccount();
+      await _loadBackupSettings();
       if (mounted) {
-        setState(() {
-          _googleAccount = '';
-          _googleDisplayName = '';
-          _googlePhotoUrl = '';
-        });
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('Akun Google dilepas dari pencadangan otomatis.'),
           ),
         );
       }
-      await _loadBackupSettings();
       return;
     }
 
-    final email = result;
-    await BlokBackupScheduler.instance.setGoogleAccount(email);
+    await _coordinator.connectGoogleAccount(result);
+    await _loadBackupSettings();
     if (mounted) {
-      setState(() => _googleAccount = email);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            email.isEmpty
+            result.isEmpty
                 ? 'Akun Google telah dilepas.'
-                : 'Akun Google berhasil dihubungkan ($email)',
+                : 'Akun Google berhasil dihubungkan ($result)',
           ),
         ),
       );
-      await _loadBackupSettings();
     }
   }
 
   Future<void> _showNetworkDialog() async {
-    final chosen = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Cadangkan Melalui'),
-        content: RadioGroup<bool>(
-          groupValue: _overCellular,
-          onChanged: (val) => Navigator.of(ctx).pop(val),
-          child: const Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              RadioListTile<bool>(
-                title: Text('Hanya Wi-Fi'),
-                subtitle: Text('Hemat kuota internet seluler'),
-                value: false,
-              ),
-              RadioListTile<bool>(
-                title: Text('Wi-Fi atau Seluler'),
-                subtitle: Text('Tetap mencadangkan saat memakai paket data'),
-                value: true,
-              ),
-            ],
-          ),
+    final chosen = await showSettingsRadioDialog<bool>(
+      context,
+      title: 'Cadangkan Melalui',
+      groupValue: _snapshot.overCellular,
+      options: const [
+        SettingsRadioOption<bool>(
+          value: false,
+          title: 'Hanya Wi-Fi',
+          subtitle: 'Hemat kuota internet seluler',
         ),
-      ),
+        SettingsRadioOption<bool>(
+          value: true,
+          title: 'Wi-Fi atau Seluler',
+          subtitle: 'Tetap mencadangkan saat memakai paket data',
+        ),
+      ],
     );
 
-    if (chosen != null && chosen != _overCellular) {
-      await BlokBackupScheduler.instance.setOverCellular(chosen);
-      if (mounted) setState(() => _overCellular = chosen);
+    if (chosen != null && chosen != _snapshot.overCellular) {
+      await _coordinator.setOverCellular(chosen);
+      await _loadBackupSettings();
     }
   }
 
   Future<void> _openBackupLocation(File file) async {
     try {
-      if (!await file.exists()) {
-        if (!mounted) return;
+      final opened = await _coordinator.openBackupLocation(file);
+      if (!opened && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Berkas cadangan tidak ditemukan.')),
         );
-        return;
       }
-      await NativeFileHelper.showInFileManager(file.path);
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -531,18 +326,7 @@ class _BackupSettingsSectionState extends State<BackupSettingsSection> {
 
   Future<void> _shareBackupFile(File file) async {
     try {
-      if (!await file.exists()) return;
-      final bytes = await file.readAsBytes();
-      final fileName = friendlyFileName(file.path);
-      if (Platform.isAndroid) {
-        await NativeFileHelper.shareBytes(
-          bytes: bytes,
-          fileName: fileName,
-          mimeType: 'application/octet-stream',
-        );
-      } else {
-        await NativeFileHelper.showInFileManager(file.path);
-      }
+      await _coordinator.shareBackupFile(file);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -577,38 +361,35 @@ class _BackupSettingsSectionState extends State<BackupSettingsSection> {
       ),
     );
 
-    if (confirm == true && mounted) {
-      setState(() {
-        _isBackingUp = true;
-        _busyMessage = 'Menghapus berkas cadangan...';
-      });
-      try {
-        if (await file.exists()) {
-          await file.delete();
-        }
-        await _loadBackupSettings();
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Berkas cadangan berhasil dihapus.')),
-          );
-        }
-      } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                'Gagal menghapus berkas: ${friendlyErrorMessage(e)}',
-              ),
+    if (confirm != true || !mounted) return;
+    setState(() {
+      _isBackingUp = true;
+      _busyMessage = 'Menghapus berkas cadangan...';
+    });
+    try {
+      await _coordinator.deleteLocalBackup(file);
+      await _loadBackupSettings();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Berkas cadangan berhasil dihapus.')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Gagal menghapus berkas: ${friendlyErrorMessage(e)}',
             ),
-          );
-        }
-      } finally {
-        if (mounted) {
-          setState(() {
-            _isBackingUp = false;
-            _busyMessage = '';
-          });
-        }
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isBackingUp = false;
+          _busyMessage = '';
+        });
       }
     }
   }
@@ -616,232 +397,184 @@ class _BackupSettingsSectionState extends State<BackupSettingsSection> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final snap = _snapshot;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Card(
-          elevation: 0,
-          color: scheme.surfaceContainerLow,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(
-              color: scheme.outlineVariant.withValues(alpha: 0.5),
-            ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+        SettingsSectionCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const SettingsSectionHeader(
+                icon: Icons.cloud_sync_outlined,
+                title: 'Cadangan Data DHKP',
+                description:
+                    'Cadangan hanya menyimpan data perubahan (blok & nomor NOP yang diubah beserta gambar dokumentasinya) dan wajib cocok dengan berkas DHKP yang sedang aktif.',
+              ),
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(Icons.cloud_sync_outlined, color: scheme.primary),
-                    const SizedBox(width: 10),
                     Text(
-                      'Cadangan Data DHKP',
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      'Cadangan Terakhir',
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
                         fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _coordinator.formatBackupDate(snap.lastBackupTime),
+                      style: Theme.of(context).textTheme.bodyMedium,
+                    ),
+                    if (snap.lastBackupSize != null &&
+                        snap.lastBackupSize! > 0) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        'Ukuran: ${_coordinator.formatBackupFileSize(snap.lastBackupSize!)}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                    if (snap.dhkpFingerprint.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        'Data tercatat: ${snap.changedNopCount} perubahan dari ${snap.totalNop} objek pajak',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: scheme.secondary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                    if (snap.googleAccount.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        'Google Drive: ${snap.googleAccount} (Folder: ${GoogleDriveBackupPolicy.dedicatedFolderName})',
+                        style: Theme.of(
+                          context,
+                        ).textTheme.bodySmall?.copyWith(color: scheme.primary),
+                      ),
+                    ],
+                    SmoothActivityBanner(
+                      isActive: _isBackingUp && _busyMessage.isNotEmpty,
+                      message: _busyMessage,
+                      icon: Icons.cloud_sync_outlined,
+                      margin: const EdgeInsets.only(top: 12),
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: _isBackingUp ? null : _performBackup,
+                        icon: _isBackingUp
+                            ? const Icon(Icons.hourglass_top_outlined, size: 18)
+                            : const Icon(Icons.backup_outlined),
+                        label: Text(
+                          _isBackingUp
+                              ? 'Sedang Mencadangkan...'
+                              : 'Cadangkan Sekarang',
+                        ),
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: _isBackingUp
+                            ? null
+                            : _restoreFromDriveDialog,
+                        icon: const Icon(
+                          Icons.cloud_download_outlined,
+                          size: 18,
+                        ),
+                        label: const Text('Pulihkan / Muat Berkas DHKP'),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 11),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 6),
-                Text(
-                  'Cadangan hanya menyimpan data perubahan (blok & nomor NOP yang diubah beserta gambar dokumentasinya) dan wajib cocok dengan berkas DHKP yang sedang aktif.',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 14),
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: scheme.surfaceContainerHighest.withValues(
-                      alpha: 0.5,
-                    ),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Cadangan Terakhir',
-                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        _formatBackupDate(_lastBackupTime),
-                        style: Theme.of(context).textTheme.bodyMedium,
-                      ),
-                      if (_lastBackupSize != null && _lastBackupSize! > 0) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          'Ukuran: ${_formatBackupFileSize(_lastBackupSize!)}',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ],
-                      if (_dhkpFingerprint.isNotEmpty) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          'Data tercatat: $_changedNopCount perubahan dari $_totalNop objek pajak',
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(
-                                color: scheme.secondary,
-                                fontWeight: FontWeight.w600,
-                              ),
-                        ),
-                      ],
-                      if (_googleAccount.isNotEmpty) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          'Google Drive: $_googleAccount (Folder: ${GoogleDriveBackupPolicy.dedicatedFolderName})',
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(color: scheme.primary),
-                        ),
-                      ],
-                      SmoothActivityBanner(
-                        isActive: _isBackingUp && _busyMessage.isNotEmpty,
-                        message: _busyMessage,
-                        icon: Icons.cloud_sync_outlined,
-                        margin: const EdgeInsets.only(top: 12),
-                      ),
-                      const SizedBox(height: 12),
-                      SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.icon(
-                          onPressed: _isBackingUp ? null : _performBackup,
-                          icon: _isBackingUp
-                              ? const Icon(
-                                  Icons.hourglass_top_outlined,
-                                  size: 18,
-                                )
-                              : const Icon(Icons.backup_outlined),
-                          label: Text(
-                            _isBackingUp
-                                ? 'Sedang Mencadangkan...'
-                                : 'Cadangkan Sekarang',
-                          ),
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      SizedBox(
-                        width: double.infinity,
-                        child: OutlinedButton.icon(
-                          onPressed: _isBackingUp
-                              ? null
-                              : _restoreFromDriveDialog,
-                          icon: const Icon(
-                            Icons.cloud_download_outlined,
-                            size: 18,
-                          ),
-                          label: const Text('Pulihkan / Muat Berkas DHKP'),
-                          style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 11),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 14),
-        Card(
-          elevation: 0,
-          color: scheme.surfaceContainerLow,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(
-              color: scheme.outlineVariant.withValues(alpha: 0.5),
-            ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Column(
-              children: [
+        SettingsSectionCard(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: Column(
+            children: [
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.schedule_outlined),
+                title: const Text('Cadangkan Otomatis'),
+                subtitle: Text(frequencyLabel(snap.frequencyDays)),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _showFrequencyDialog,
+              ),
+              if (isMobilePlatform) ...[
+                const Divider(height: 1),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.schedule_outlined),
-                  title: const Text('Cadangkan Otomatis'),
-                  subtitle: Text(frequencyLabel(_frequencyDays)),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: _showFrequencyDialog,
-                ),
-                if (isMobilePlatform) ...[
-                  const Divider(height: 1),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.wifi_outlined),
-                    title: const Text('Cadangkan Lewat'),
-                    subtitle: Text(
-                      _overCellular ? 'Wi-Fi atau Seluler' : 'Hanya Wi-Fi',
-                    ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: _showNetworkDialog,
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 14),
-        Card(
-          elevation: 0,
-          color: scheme.surfaceContainerLow,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(
-              color: scheme.outlineVariant.withValues(alpha: 0.5),
-            ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Column(
-              children: [
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: _googlePhotoUrl.isNotEmpty
-                      ? CircleAvatar(
-                          radius: 14,
-                          backgroundImage: NetworkImage(_googlePhotoUrl),
-                          onBackgroundImageError: (_, _) {},
-                        )
-                      : const Icon(Icons.add_to_drive_outlined),
-                  title: Text(
-                    _googleDisplayName.isNotEmpty
-                        ? 'Akun Google ($_googleDisplayName)'
-                        : 'Akun Google (Google Drive)',
-                  ),
+                  leading: const Icon(Icons.wifi_outlined),
+                  title: const Text('Cadangkan Lewat'),
                   subtitle: Text(
-                    !GoogleAuthService.instance.isSupportedPlatform
-                        ? 'Masuk akun Google tidak didukung di platform ini'
-                        : (_googleAccount.isEmpty
-                              ? 'Belum terhubung • Folder "${GoogleDriveBackupPolicy.dedicatedFolderName}/backup"'
-                              : '$_googleAccount • Folder backup aktif'),
+                    snap.overCellular ? 'Wi-Fi atau Seluler' : 'Hanya Wi-Fi',
                   ),
-                  trailing: GoogleAuthService.instance.isSupportedPlatform
-                      ? const Icon(Icons.chevron_right)
-                      : null,
-                  onTap: GoogleAuthService.instance.isSupportedPlatform
-                      ? _showGoogleAccountDialog
-                      : null,
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: _showNetworkDialog,
                 ),
               ],
-            ),
+            ],
           ),
         ),
-        if (_localBackups.isNotEmpty) ...[
+        const SizedBox(height: 14),
+        SettingsSectionCard(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: snap.googlePhotoUrl.isNotEmpty
+                ? CircleAvatar(
+                    radius: 14,
+                    backgroundImage: NetworkImage(snap.googlePhotoUrl),
+                    onBackgroundImageError: (_, _) {},
+                  )
+                : const Icon(Icons.add_to_drive_outlined),
+            title: Text(
+              snap.googleDisplayName.isNotEmpty
+                  ? 'Akun Google (${snap.googleDisplayName})'
+                  : 'Akun Google (Google Drive)',
+            ),
+            subtitle: Text(
+              !GoogleAuthService.instance.isSupportedPlatform
+                  ? 'Masuk akun Google tidak didukung di platform ini'
+                  : (snap.googleAccount.isEmpty
+                        ? 'Belum terhubung • Folder "${GoogleDriveBackupPolicy.dedicatedFolderName}/backup"'
+                        : '${snap.googleAccount} • Folder backup aktif'),
+            ),
+            trailing: GoogleAuthService.instance.isSupportedPlatform
+                ? const Icon(Icons.chevron_right)
+                : null,
+            onTap: GoogleAuthService.instance.isSupportedPlatform
+                ? _showGoogleAccountDialog
+                : null,
+          ),
+        ),
+        if (snap.localBackups.isNotEmpty) ...[
           const SizedBox(height: 14),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -853,19 +586,15 @@ class _BackupSettingsSectionState extends State<BackupSettingsSection> {
             ),
           ),
           const SizedBox(height: 4),
-          ..._localBackups.map((file) {
+          ...snap.localBackups.map((file) {
             final fileName = friendlyFileName(file.path);
             final size = file.existsSync() ? file.lengthSync() : 0;
             final modTime = file.existsSync() ? file.lastModifiedSync() : null;
-            return Card(
-              elevation: 0,
+            return SettingsSectionCard(
+              padding: EdgeInsets.zero,
               margin: const EdgeInsets.only(top: 8),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-                side: BorderSide(
-                  color: scheme.outlineVariant.withValues(alpha: 0.35),
-                ),
-              ),
+              borderRadius: 12,
+              borderAlpha: 0.35,
               child: ListTile(
                 leading: CircleAvatar(
                   backgroundColor: scheme.primaryContainer,
@@ -885,7 +614,7 @@ class _BackupSettingsSectionState extends State<BackupSettingsSection> {
                   overflow: TextOverflow.ellipsis,
                 ),
                 subtitle: Text(
-                  '${_formatBackupDate(modTime)} • ${_formatBackupFileSize(size)}',
+                  '${_coordinator.formatBackupDate(modTime)} • ${_coordinator.formatBackupFileSize(size)}',
                   style: const TextStyle(fontSize: 12),
                 ),
                 trailing: Row(

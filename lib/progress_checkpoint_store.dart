@@ -4,20 +4,13 @@ import 'package:flutter/foundation.dart';
 
 import 'base_preferences_store.dart';
 
-/// Checkpoint progres Cek Massal PBB agar dapat dijeda dan dilanjutkan kapan saja
-/// dalam batas waktu 24 jam. Jika lebih dari 24 jam, pengecekan otomatis dimulai dari awal.
-class BatchCheckCheckpoint {
+/// Kelas dasar abstrak untuk checkpoint progres proses latar belakang dengan
+/// aturan kedaluwarsa 24 jam.
+abstract class ProgressCheckpoint {
   final String scopeKey;
-  final int currentIndex;
-  final int totalCount;
   final int savedAtMs;
 
-  const BatchCheckCheckpoint({
-    required this.scopeKey,
-    required this.currentIndex,
-    required this.totalCount,
-    required this.savedAtMs,
-  });
+  const ProgressCheckpoint({required this.scopeKey, required this.savedAtMs});
 
   DateTime get savedAt =>
       DateTime.fromMillisecondsSinceEpoch(savedAtMs, isUtc: true);
@@ -25,71 +18,92 @@ class BatchCheckCheckpoint {
   bool isValidForResume({DateTime? now}) =>
       ProgressCheckpointStore.isWithinResumeWindow(savedAtMs, now: now);
 
+  /// Mengembalikan `true` bila checkpoint menyimpan progres yang layak dilanjutkan.
+  bool get hasProgress;
+
+  @protected
+  Map<String, dynamic> toPayloadJson();
+
   Map<String, dynamic> toJson() => <String, dynamic>{
     'scopeKey': scopeKey,
-    'currentIndex': currentIndex,
-    'totalCount': totalCount,
+    ...toPayloadJson(),
     'savedAtMs': savedAtMs,
   };
 
-  factory BatchCheckCheckpoint.fromJson(Map<String, dynamic> json) {
-    return BatchCheckCheckpoint(
-      scopeKey: (json['scopeKey'] as String?) ?? '',
-      currentIndex: (json['currentIndex'] as num?)?.toInt() ?? 0,
-      totalCount: (json['totalCount'] as num?)?.toInt() ?? 0,
-      savedAtMs: (json['savedAtMs'] as num?)?.toInt() ?? 0,
-    );
-  }
+  @protected
+  static int readInt(Map<String, dynamic> json, String key, [int fallback = 0]) =>
+      (json[key] as num?)?.toInt() ?? fallback;
+}
+
+/// Checkpoint progres Cek Massal PBB dengan batas kedaluwarsa 24 jam.
+class BatchCheckCheckpoint extends ProgressCheckpoint {
+  final int currentIndex;
+  final int totalCount;
+
+  const BatchCheckCheckpoint({
+    required super.scopeKey,
+    required this.currentIndex,
+    required this.totalCount,
+    required super.savedAtMs,
+  });
+
+  @override
+  bool get hasProgress => currentIndex > 0;
+
+  @override
+  Map<String, dynamic> toPayloadJson() => <String, dynamic>{
+    'currentIndex': currentIndex,
+    'totalCount': totalCount,
+  };
+
+  factory BatchCheckCheckpoint.fromJson(Map<String, dynamic> json) =>
+      BatchCheckCheckpoint(
+        scopeKey: (json['scopeKey'] as String?) ?? '',
+        currentIndex: ProgressCheckpoint.readInt(json, 'currentIndex'),
+        totalCount: ProgressCheckpoint.readInt(json, 'totalCount'),
+        savedAtMs: ProgressCheckpoint.readInt(json, 'savedAtMs'),
+      );
 }
 
 /// Checkpoint progres Sinkronisasi DHKP Portal Staf (berdasarkan halaman BB/SB)
 /// dengan batas kedaluwarsa 24 jam.
-class StaffSyncCheckpoint {
-  final String scopeKey;
+class StaffSyncCheckpoint extends ProgressCheckpoint {
   final int nextPageBb;
   final int nextPageSb;
   final bool bbCompleted;
-  final int savedAtMs;
 
   const StaffSyncCheckpoint({
-    required this.scopeKey,
+    required super.scopeKey,
     required this.nextPageBb,
     required this.nextPageSb,
     required this.bbCompleted,
-    required this.savedAtMs,
+    required super.savedAtMs,
   });
 
-  DateTime get savedAt =>
-      DateTime.fromMillisecondsSinceEpoch(savedAtMs, isUtc: true);
+  @override
+  bool get hasProgress => bbCompleted || nextPageBb > 1 || nextPageSb > 1;
 
-  bool isValidForResume({DateTime? now}) =>
-      ProgressCheckpointStore.isWithinResumeWindow(savedAtMs, now: now);
-
-  Map<String, dynamic> toJson() => <String, dynamic>{
-    'scopeKey': scopeKey,
+  @override
+  Map<String, dynamic> toPayloadJson() => <String, dynamic>{
     'nextPageBb': nextPageBb,
     'nextPageSb': nextPageSb,
     'bbCompleted': bbCompleted,
-    'savedAtMs': savedAtMs,
   };
 
-  factory StaffSyncCheckpoint.fromJson(Map<String, dynamic> json) {
-    return StaffSyncCheckpoint(
-      scopeKey: (json['scopeKey'] as String?) ?? '',
-      nextPageBb: (json['nextPageBb'] as num?)?.toInt() ?? 1,
-      nextPageSb: (json['nextPageSb'] as num?)?.toInt() ?? 1,
-      bbCompleted: (json['bbCompleted'] as bool?) ?? false,
-      savedAtMs: (json['savedAtMs'] as num?)?.toInt() ?? 0,
-    );
-  }
+  factory StaffSyncCheckpoint.fromJson(Map<String, dynamic> json) =>
+      StaffSyncCheckpoint(
+        scopeKey: (json['scopeKey'] as String?) ?? '',
+        nextPageBb: ProgressCheckpoint.readInt(json, 'nextPageBb', 1),
+        nextPageSb: ProgressCheckpoint.readInt(json, 'nextPageSb', 1),
+        bbCompleted: (json['bbCompleted'] as bool?) ?? false,
+        savedAtMs: ProgressCheckpoint.readInt(json, 'savedAtMs'),
+      );
 }
 
 /// Penyimpanan persisten checkpoint progres untuk Cek Massal & Sinkronisasi DHKP.
 ///
-/// Aturan batas waktu (24 jam):
-/// - Jika terjeda `< 24 jam` $\rightarrow$ lanjutkan dari progres terakhir yang tersimpan.
-/// - Jika terjeda `>= 24 jam` (lebih dari 1 hari) $\rightarrow$ checkpoint dianggap
-///   kedaluwarsa, dihapus, dan proses dimulai dari awal.
+/// Aturan batas waktu (24 jam): `< 24 jam` dilanjutkan, `>= 24 jam` kedaluwarsa
+/// dan otomatis dihapus.
 class ProgressCheckpointStore extends BasePreferencesStore {
   ProgressCheckpointStore._();
   static final instance = ProgressCheckpointStore._();
@@ -105,8 +119,7 @@ class ProgressCheckpointStore extends BasePreferencesStore {
     final reference = (now ?? DateTime.now()).toUtc();
     final saved = DateTime.fromMillisecondsSinceEpoch(savedAtMs, isUtc: true);
     final elapsed = reference.difference(saved);
-    if (elapsed.isNegative) return true;
-    return elapsed < maxResumeAge;
+    return elapsed.isNegative || elapsed < maxResumeAge;
   }
 
   /// Menyusun kunci cakupan deterministik untuk Cek Massal.
@@ -136,78 +149,65 @@ class ProgressCheckpointStore extends BasePreferencesStore {
     return '$tahun|$kecamatan|$kelurahan|$modeName|${sortedBloks.join(',')}';
   }
 
-  Future<void> saveBatchCheckpoint(BatchCheckCheckpoint checkpoint) async {
-    await setString(_batchCheckpointKey, jsonEncode(checkpoint.toJson()));
+  Future<void> _saveCheckpoint(
+    String storageKey,
+    ProgressCheckpoint checkpoint,
+  ) => setString(storageKey, jsonEncode(checkpoint.toJson()));
+
+  Future<T?> _loadValidCheckpoint<T extends ProgressCheckpoint>(
+    String storageKey,
+    String scopeKey,
+    T Function(Map<String, dynamic>) fromJson, {
+    DateTime? now,
+  }) async {
+    final raw = await getString(storageKey);
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final cp = fromJson(Map<String, dynamic>.from(decoded));
+      if (!cp.isValidForResume(now: now)) {
+        await _clearCheckpoint(storageKey);
+        return null;
+      }
+      return (cp.scopeKey == scopeKey && cp.hasProgress) ? cp : null;
+    } catch (_) {
+      return null;
+    }
   }
 
-  /// Memuat checkpoint Cek Massal jika cocok dengan [scopeKey] dan masih `< 24 jam`.
-  /// Jika kedaluwarsa (`>= 24 jam`), otomatis menghapus checkpoint lama dan mengembalikan `null`.
+  Future<void> _clearCheckpoint(String storageKey) => remove(storageKey);
+
+  Future<void> saveBatchCheckpoint(BatchCheckCheckpoint checkpoint) =>
+      _saveCheckpoint(_batchCheckpointKey, checkpoint);
+
   Future<BatchCheckCheckpoint?> loadValidBatchCheckpoint(
     String scopeKey, {
     DateTime? now,
-  }) async {
-    final raw = await getString(_batchCheckpointKey);
-    if (raw == null || raw.isEmpty) return null;
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return null;
-      final cp = BatchCheckCheckpoint.fromJson(
-        Map<String, dynamic>.from(decoded),
-      );
-      if (!cp.isValidForResume(now: now)) {
-        await clearBatchCheckpoint();
-        return null;
-      }
-      if (cp.scopeKey != scopeKey || cp.currentIndex <= 0) {
-        return null;
-      }
-      return cp;
-    } catch (_) {
-      return null;
-    }
-  }
+  }) => _loadValidCheckpoint(
+    _batchCheckpointKey,
+    scopeKey,
+    BatchCheckCheckpoint.fromJson,
+    now: now,
+  );
 
-  Future<void> clearBatchCheckpoint() async {
-    await remove(_batchCheckpointKey);
-  }
+  Future<void> clearBatchCheckpoint() => _clearCheckpoint(_batchCheckpointKey);
 
-  Future<void> saveStaffSyncCheckpoint(StaffSyncCheckpoint checkpoint) async {
-    await setString(_staffSyncCheckpointKey, jsonEncode(checkpoint.toJson()));
-  }
+  Future<void> saveStaffSyncCheckpoint(StaffSyncCheckpoint checkpoint) =>
+      _saveCheckpoint(_staffSyncCheckpointKey, checkpoint);
 
-  /// Memuat checkpoint Sinkronisasi DHKP jika cocok dengan [scopeKey] dan masih `< 24 jam`.
-  /// Jika kedaluwarsa (`>= 24 jam`), otomatis menghapus checkpoint lama dan mengembalikan `null`.
   Future<StaffSyncCheckpoint?> loadValidStaffSyncCheckpoint(
     String scopeKey, {
     DateTime? now,
-  }) async {
-    final raw = await getString(_staffSyncCheckpointKey);
-    if (raw == null || raw.isEmpty) return null;
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return null;
-      final cp = StaffSyncCheckpoint.fromJson(
-        Map<String, dynamic>.from(decoded),
-      );
-      if (!cp.isValidForResume(now: now)) {
-        await clearStaffSyncCheckpoint();
-        return null;
-      }
-      if (cp.scopeKey != scopeKey) {
-        return null;
-      }
-      if (!cp.bbCompleted && cp.nextPageBb <= 1 && cp.nextPageSb <= 1) {
-        return null;
-      }
-      return cp;
-    } catch (_) {
-      return null;
-    }
-  }
+  }) => _loadValidCheckpoint(
+    _staffSyncCheckpointKey,
+    scopeKey,
+    StaffSyncCheckpoint.fromJson,
+    now: now,
+  );
 
-  Future<void> clearStaffSyncCheckpoint() async {
-    await remove(_staffSyncCheckpointKey);
-  }
+  Future<void> clearStaffSyncCheckpoint() =>
+      _clearCheckpoint(_staffSyncCheckpointKey);
 
   @visibleForTesting
   Future<void> resetForTesting() async {

@@ -298,22 +298,20 @@ class TotpHelper {
     final bytes = base64Decode(sanitizedBase64);
 
     final accounts = <TotpAccount>[];
-    final offsetRef = [0];
+    final reader = _ProtobufReader(bytes);
 
-    while (offsetRef[0] < bytes.length) {
-      final tag = _readVarint(bytes, offsetRef);
-      final fieldNum = tag >> 3;
-      final wireType = tag & 0x07;
+    while (reader.hasMore) {
+      final (:fieldNum, :wireType) = reader.readTag();
 
       if (fieldNum == 1 && wireType == 2) {
         // Repeated OtpParameters
-        final otpBytes = _readLengthDelimited(bytes, offsetRef);
+        final otpBytes = reader.readLengthDelimited();
         final account = _parseOtpParameters(otpBytes);
         if (account != null) {
           accounts.add(account);
         }
       } else {
-        _skipField(wireType, bytes, offsetRef);
+        reader.skipField(wireType);
       }
     }
 
@@ -326,38 +324,34 @@ class TotpHelper {
   }
 
   static TotpAccount? _parseOtpParameters(Uint8List bytes) {
-    final offsetRef = [0];
+    final reader = _ProtobufReader(bytes);
     Uint8List? secretBytes;
     var name = '';
     var issuer = '';
     var digits = 6;
     var type = 2; // Default 2 = TOTP
 
-    while (offsetRef[0] < bytes.length) {
-      final tag = _readVarint(bytes, offsetRef);
-      final fieldNum = tag >> 3;
-      final wireType = tag & 0x07;
+    while (reader.hasMore) {
+      final (:fieldNum, :wireType) = reader.readTag();
 
       if (fieldNum == 1 && wireType == 2) {
         // secret bytes
-        secretBytes = _readLengthDelimited(bytes, offsetRef);
+        secretBytes = reader.readLengthDelimited();
       } else if (fieldNum == 2 && wireType == 2) {
         // name
-        final nameBytes = _readLengthDelimited(bytes, offsetRef);
-        name = utf8.decode(nameBytes, allowMalformed: true);
+        name = reader.readUtf8String();
       } else if (fieldNum == 3 && wireType == 2) {
         // issuer
-        final issuerBytes = _readLengthDelimited(bytes, offsetRef);
-        issuer = utf8.decode(issuerBytes, allowMalformed: true);
+        issuer = reader.readUtf8String();
       } else if (fieldNum == 5 && wireType == 0) {
         // digits enum (1 = 6 digits, 2 = 8 digits)
-        final dVal = _readVarint(bytes, offsetRef);
+        final dVal = reader.readVarint();
         digits = dVal == 2 ? 8 : 6;
       } else if (fieldNum == 6 && wireType == 0) {
         // type (1 = HOTP, 2 = TOTP)
-        type = _readVarint(bytes, offsetRef);
+        type = reader.readVarint();
       } else {
-        _skipField(wireType, bytes, offsetRef);
+        reader.skipField(wireType);
       }
     }
 
@@ -373,12 +367,28 @@ class TotpHelper {
       digits: digits,
     );
   }
+}
 
-  static int _readVarint(Uint8List bytes, List<int> offsetRef) {
+/// Pembaca biner Protobuf ringan dengan posisi offset terenkapsulasi untuk
+/// mengurai payload ekspor migrasi Google Authenticator.
+class _ProtobufReader {
+  final Uint8List _bytes;
+  int _offset = 0;
+
+  _ProtobufReader(this._bytes);
+
+  bool get hasMore => _offset < _bytes.length;
+
+  ({int fieldNum, int wireType}) readTag() {
+    final tag = readVarint();
+    return (fieldNum: tag >> 3, wireType: tag & 0x07);
+  }
+
+  int readVarint() {
     var result = 0;
     var shift = 0;
-    while (offsetRef[0] < bytes.length) {
-      final b = bytes[offsetRef[0]++];
+    while (_offset < _bytes.length) {
+      final b = _bytes[_offset++];
       result |= (b & 0x7f) << shift;
       if ((b & 0x80) == 0) break;
       shift += 7;
@@ -386,32 +396,31 @@ class TotpHelper {
     return result;
   }
 
-  static Uint8List _readLengthDelimited(Uint8List bytes, List<int> offsetRef) {
-    final length = _readVarint(bytes, offsetRef);
-    final start = offsetRef[0];
+  Uint8List readLengthDelimited() {
+    final length = readVarint();
+    final start = _offset;
     final end = start + length;
-    if (end > bytes.length) {
+    if (end > _bytes.length) {
       throw const FormatException('Payload terpotong sebelum selesai');
     }
-    offsetRef[0] = end;
-    return Uint8List.sublistView(bytes, start, end);
+    _offset = end;
+    return Uint8List.sublistView(_bytes, start, end);
   }
 
-  static void _skipField(int wireType, Uint8List bytes, List<int> offsetRef) {
+  String readUtf8String() =>
+      utf8.decode(readLengthDelimited(), allowMalformed: true);
+
+  void skipField(int wireType) {
     switch (wireType) {
       case 0:
-        _readVarint(bytes, offsetRef);
-        break;
+        readVarint();
       case 1:
-        offsetRef[0] += 8;
-        break;
+        _offset += 8;
       case 2:
-        final len = _readVarint(bytes, offsetRef);
-        offsetRef[0] += len;
-        break;
+        final len = readVarint();
+        _offset += len;
       case 5:
-        offsetRef[0] += 4;
-        break;
+        _offset += 4;
       default:
         throw FormatException('Wire type tidak didukung: $wireType');
     }

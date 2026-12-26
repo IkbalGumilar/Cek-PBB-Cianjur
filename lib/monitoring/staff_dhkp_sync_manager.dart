@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../background_task_manager.dart';
 import '../batch_notification_service.dart';
 import '../blok_catatan_screen.dart';
 import '../progress_checkpoint_store.dart';
@@ -10,115 +11,138 @@ import '../user_friendly_error.dart';
 import 'staff_dhkp_sync_dialog.dart';
 import 'staff_dhkp_sync_service.dart';
 
-/// Pengelola status siklus hidup sinkronisasi DHKP dari Portal Staf.
-/// Berfungsi sebagai single source of truth untuk:
-/// 1. Status sinkronisasi di latar belakang (berjalan, jeda, batal, selesai).
-/// 2. Menampilkan/menyembunyikan modal bottom sheet progres.
-/// 3. Menampilkan floating bubble chat saat sheet disembunyikan.
-/// 4. Menyimpan progres checkpoint agar jeda < 24 jam dapat dilanjutkan,
-///    dan jeda >= 24 jam otomatis dimulai dari awal.
-class StaffDhkpSyncManager extends ChangeNotifier {
-  static final StaffDhkpSyncManager instance = StaffDhkpSyncManager._();
+/// Konfigurasi imutabel untuk satu sesi sinkronisasi DHKP Portal Staf.
+class StaffSyncRequest {
+  final StaffPortalClient client;
+  final String tahun;
+  final List<String> bloks;
+  final String kelurahan;
+  final String kecamatan;
+  final String blokLabel;
+  final StaffSyncMode mode;
+  final String? tglBayarAwal;
+  final String? tglBayarAkhir;
 
-  StaffDhkpSyncManager._() {
-    _initActionStream();
-  }
+  const StaffSyncRequest({
+    required this.client,
+    required this.tahun,
+    required this.bloks,
+    required this.kelurahan,
+    required this.kecamatan,
+    required this.blokLabel,
+    this.mode = StaffSyncMode.paidOnly,
+    this.tglBayarAwal,
+    this.tglBayarAkhir,
+  });
+
+  String get scopeKey => ProgressCheckpointStore.buildStaffSyncScopeKey(
+    tahun: tahun,
+    kecamatan: kecamatan,
+    kelurahan: kelurahan,
+    modeName: mode.name,
+    bloks: bloks,
+  );
+}
+
+/// Pengelola status siklus hidup sinkronisasi DHKP dari Portal Staf.
+class StaffDhkpSyncManager extends BackgroundTaskManager {
+  static final StaffDhkpSyncManager instance = StaffDhkpSyncManager._();
+  StaffDhkpSyncManager._();
 
   bool _isSyncing = false;
   bool _isSheetOpen = false;
-  bool _isPaused = false;
   bool _isCancelled = false;
-  bool _isCompleted = false;
-  bool _isDismissed = false;
-
   StaffDhkpSyncProgress? _progress;
   StaffDhkpSyncOutcome? _outcome;
-
-  StaffPortalClient? _client;
-  String? _tahun;
-  List<String> _bloks = const [];
-  String? _kelurahan;
-  String? _kecamatan;
-  String? _blokLabel;
-  StaffSyncMode _mode = StaffSyncMode.paidOnly;
-  String? _tglBayarAwal;
-  String? _tglBayarAkhir;
-
-  String _scopeKey = '';
-  DateTime? _pausedAt;
+  StaffSyncRequest? _activeRequest;
   int _nextPageBb = 1;
   int _nextPageSb = 1;
   bool _bbCompleted = false;
-  int _syncRunId = 0;
-
-  StreamSubscription<String>? _actionSub;
 
   bool get isSyncing => _isSyncing;
   bool get isSheetOpen => _isSheetOpen;
-  bool get isPaused => _isPaused;
   bool get isCancelled => _isCancelled;
-  bool get isCompleted => _isCompleted;
-  bool get isDismissed => _isDismissed;
   StaffDhkpSyncProgress? get progress => _progress;
   StaffDhkpSyncOutcome? get outcome => _outcome;
-  StaffPortalClient? get client => _client;
-  String? get tahun => _tahun;
-  List<String> get bloks => _bloks;
-  String? get kelurahan => _kelurahan;
-  String? get kecamatan => _kecamatan;
-  String? get blokLabel => _blokLabel;
-  StaffSyncMode get mode => _mode;
+  StaffSyncRequest? get activeRequest => _activeRequest;
 
-  /// Floating bubble harus tampil bila sinkronisasi sedang berjalan atau baru saja selesai,
-  /// DAN modal bottom sheet sedang tidak terbuka (misal: pengguna menekan "Sembunyikan").
+  StaffPortalClient? get client => _activeRequest?.client;
+  String? get tahun => _activeRequest?.tahun;
+  List<String> get bloks => _activeRequest?.bloks ?? const [];
+  String? get kelurahan => _activeRequest?.kelurahan;
+  String? get kecamatan => _activeRequest?.kecamatan;
+  String? get blokLabel => _activeRequest?.blokLabel;
+  StaffSyncMode get mode => _activeRequest?.mode ?? StaffSyncMode.paidOnly;
+
+  @override
+  Key get bubbleKey => const ValueKey('staff_sync_floating_bubble');
+  @override
+  double get progressRatio => _progress?.ratio ?? 0.0;
+  @override
+  Color get activeColor => const Color(0xFF00796B);
+  @override
+  Color get activeProgressColor => Colors.tealAccent;
+  @override
+  IconData get activeIcon => Icons.sync_rounded;
+  @override
+  bool get spinWhileActive => true;
+
+  @override
   bool get shouldShowBubble =>
-      (_isSyncing || (_isCompleted && !_isDismissed && _outcome != null)) &&
+      (_isSyncing || (isCompleted && !isDismissed && _outcome != null)) &&
       !_isSheetOpen;
 
-  void _initActionStream() {
-    _actionSub = BatchNotificationService.actionStream.listen((action) {
-      if (!_isSyncing) return;
-      switch (action) {
-        case 'pause':
-          if (!_isPaused && !_isCompleted) {
-            togglePause();
-          }
-          break;
-        case 'resume':
-          if (_isPaused && !_isCompleted) {
-            togglePause();
-          }
-          break;
-        case 'cancel':
-          if (!_isCompleted) {
-            cancelSync();
-          }
-          break;
-        case 'hide':
-          hideSheet();
-          break;
-      }
-    });
+  @override
+  void onBubbleTap(BuildContext context) {
+    if (isCompleted && _outcome != null) {
+      BatchNotificationService.instance.openDhkpWithSyncReport(_outcome);
+    } else {
+      openSheet(rootNavigatorKey.currentContext ?? context);
+    }
+  }
+
+  @override
+  bool get canHandleNotificationActions => _isSyncing;
+  @override
+  void onNotificationPause() {
+    if (!isPaused && !isCompleted) togglePause();
+  }
+
+  @override
+  void onNotificationResume() {
+    if (isPaused && !isCompleted) togglePause();
+  }
+
+  @override
+  void onNotificationCancel() {
+    if (!isCompleted) cancelSync();
+  }
+
+  @override
+  void onNotificationHide() => hideSheet();
+
+  void _resetPagination() {
+    _nextPageBb = 1;
+    _nextPageSb = 1;
+    _bbCompleted = false;
   }
 
   void _persistCurrentCheckpoint() {
-    if (_scopeKey.isEmpty) return;
+    if (scopeKey.isEmpty) return;
     unawaited(
       ProgressCheckpointStore.instance.saveStaffSyncCheckpoint(
         StaffSyncCheckpoint(
-          scopeKey: _scopeKey,
+          scopeKey: scopeKey,
           nextPageBb: _nextPageBb,
           nextPageSb: _nextPageSb,
           bbCompleted: _bbCompleted,
-          savedAtMs: (_pausedAt ?? DateTime.now()).toUtc().millisecondsSinceEpoch,
+          savedAtMs: checkpointTimestampMs(),
         ),
       ),
     );
   }
 
   /// Memulai proses sinkronisasi DHKP dan langsung menampilkan sheet progres.
-  /// Jika terdapat checkpoint tersimpan `< 24 jam` untuk cakupan yang sama,
-  /// otomatis dilanjutkan dari halaman terakhir; jika `>= 24 jam`, dimulai dari awal.
   void startSync({
     required BuildContext context,
     required StaffPortalClient client,
@@ -131,55 +155,46 @@ class StaffDhkpSyncManager extends ChangeNotifier {
     String? tglBayarAwal,
     String? tglBayarAkhir,
   }) {
-    _syncRunId++;
-    _client = client;
-    _tahun = tahun;
-    _bloks = bloks;
-    _kelurahan = kelurahan;
-    _kecamatan = kecamatan;
-    _blokLabel = blokLabel;
-    _mode = mode;
-    _tglBayarAwal = tglBayarAwal;
-    _tglBayarAkhir = tglBayarAkhir;
-    _scopeKey = ProgressCheckpointStore.buildStaffSyncScopeKey(
+    final runId = beginNewRun();
+    resetBaseLifecycle(bumpRunId: false);
+
+    final request = StaffSyncRequest(
+      client: client,
       tahun: tahun,
-      kecamatan: kecamatan,
-      kelurahan: kelurahan,
-      modeName: mode.name,
       bloks: bloks,
+      kelurahan: kelurahan,
+      kecamatan: kecamatan,
+      blokLabel: blokLabel,
+      mode: mode,
+      tglBayarAwal: tglBayarAwal,
+      tglBayarAkhir: tglBayarAkhir,
     );
+    _activeRequest = request;
+    setScopeKey(request.scopeKey);
 
     _isSyncing = true;
-    _isPaused = false;
     _isCancelled = false;
-    _isCompleted = false;
-    _isDismissed = false;
-    _pausedAt = null;
-    _nextPageBb = 1;
-    _nextPageSb = 1;
-    _bbCompleted = false;
+    _resetPagination();
     _progress = null;
     _outcome = null;
     notifyListeners();
 
-    // Buka lembaran modal progres di layar
     openSheet(context);
-
-    // Jalankan eksekusi background sync
-    _executeSync(_syncRunId);
+    unawaited(_executeSync(runId));
   }
 
   Future<void> _executeSync(int runId, {bool forceFresh = false}) async {
-    if (_client == null || _tahun == null) return;
+    final request = _activeRequest;
+    if (request == null) return;
 
     int initialPageBb = 1;
     int initialPageSb = 1;
     bool skipBelumBayar = false;
 
-    if (!forceFresh && _scopeKey.isNotEmpty) {
+    if (!forceFresh && scopeKey.isNotEmpty) {
       final saved = await ProgressCheckpointStore.instance
-          .loadValidStaffSyncCheckpoint(_scopeKey);
-      if (runId != _syncRunId) return;
+          .loadValidStaffSyncCheckpoint(scopeKey);
+      if (!isCurrentRun(runId)) return;
       if (saved != null) {
         initialPageBb = saved.nextPageBb < 1 ? 1 : saved.nextPageBb;
         initialPageSb = saved.nextPageSb < 1 ? 1 : saved.nextPageSb;
@@ -192,60 +207,59 @@ class StaffDhkpSyncManager extends ChangeNotifier {
 
     try {
       final res = await StaffDhkpSyncService.instance.syncBloks(
-        client: _client!,
-        tahun: _tahun!,
-        bloks: _bloks,
-        kelurahanCode: _kelurahan ?? '',
-        kecamatanCode: _kecamatan ?? '',
-        mode: _mode,
-        tglBayarAwal: _tglBayarAwal,
-        tglBayarAkhir: _tglBayarAkhir,
+        client: request.client,
+        tahun: request.tahun,
+        bloks: request.bloks,
+        kelurahanCode: request.kelurahan,
+        kecamatanCode: request.kecamatan,
+        mode: request.mode,
+        tglBayarAwal: request.tglBayarAwal,
+        tglBayarAkhir: request.tglBayarAkhir,
         initialPageBb: initialPageBb,
         initialPageSb: initialPageSb,
         skipBelumBayar: skipBelumBayar,
         onPageCheckpoint: (nextBb, nextSb, bbDone) {
-          if (runId != _syncRunId) return;
+          if (!isCurrentRun(runId)) return;
           _nextPageBb = nextBb;
           _nextPageSb = nextSb;
           _bbCompleted = bbDone;
           _persistCurrentCheckpoint();
         },
         onProgress: (p) {
-          if (runId != _syncRunId) return;
+          if (!isCurrentRun(runId)) return;
           _progress = p;
           notifyListeners();
         },
-        shouldCancel: () => _isCancelled || runId != _syncRunId,
-        isPaused: () => _isPaused,
+        shouldCancel: () => _isCancelled || !isCurrentRun(runId),
+        isPaused: () => isPaused,
       );
 
-      if (runId != _syncRunId) return;
+      if (!isCurrentRun(runId)) return;
       _outcome = res;
       if (res.isSuccess || res.isCancelled) {
         await ProgressCheckpointStore.instance.clearStaffSyncCheckpoint();
       }
     } catch (e) {
-      if (runId != _syncRunId) return;
+      if (!isCurrentRun(runId)) return;
       _outcome = StaffDhkpSyncOutcome(
-        blokLabel: _blokLabel ?? 'DHKP',
-        tahun: _tahun ?? '',
+        blokLabel: request.blokLabel,
+        tahun: request.tahun,
         errorMessage: friendlyErrorMessage(
           e,
           fallback: 'Gagal menyinkronkan data DHKP. Silakan coba lagi.',
         ),
       );
     } finally {
-      if (runId == _syncRunId) {
+      if (isCurrentRun(runId)) {
         _isSyncing = false;
-        _isCompleted = true;
-        _pausedAt = null;
+        setCompleted(true);
+        clearPausedAt();
         notifyListeners();
         BlokCatatanScreen.refreshIfOpen();
       }
     }
   }
 
-  /// Membuka lembaran modal progres sinkronisasi
   void openSheet([BuildContext? context]) {
     if (_isSheetOpen) return;
     final ctx = context ?? rootNavigatorKey.currentContext;
@@ -260,7 +274,6 @@ class StaffDhkpSyncManager extends ChangeNotifier {
     });
   }
 
-  /// Menyembunyikan modal progres sinkronisasi (memicu kemunculan bubble)
   void hideSheet([BuildContext? context]) {
     if (!_isSheetOpen) return;
     final ctx = context ?? rootNavigatorKey.currentContext;
@@ -271,88 +284,63 @@ class StaffDhkpSyncManager extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Menjeda atau melanjutkan proses sinkronisasi.
-  /// Jika terjeda `>= 24 jam`, otomatis dibersihkan dan dimulai ulang dari awal.
+  /// Menjeda atau melanjutkan proses sinkronisasi; jeda `>= 24 jam` mulai ulang.
   void togglePause({DateTime? now}) {
-    if (_isCompleted) return;
-    if (!_isPaused) {
-      _isPaused = true;
-      _pausedAt = now ?? DateTime.now();
+    if (isCompleted) return;
+    if (!isPaused) {
+      setPaused(true);
+      markPausedAt(now);
       _persistCurrentCheckpoint();
       notifyListeners();
       return;
     }
 
-    final pausedMs = _pausedAt?.toUtc().millisecondsSinceEpoch ?? 0;
-    final expired =
-        pausedMs > 0 &&
-        !ProgressCheckpointStore.isWithinResumeWindow(pausedMs, now: now);
-
-    if (expired) {
-      _syncRunId++;
-      _isPaused = false;
+    if (isPauseWindowExpired(now: now)) {
+      final runId = beginNewRun();
+      setPaused(false);
       _isCancelled = false;
-      _pausedAt = null;
-      _nextPageBb = 1;
-      _nextPageSb = 1;
-      _bbCompleted = false;
+      clearPausedAt();
+      _resetPagination();
       _progress = null;
       unawaited(ProgressCheckpointStore.instance.clearStaffSyncCheckpoint());
       notifyListeners();
-      unawaited(_executeSync(_syncRunId, forceFresh: true));
+      unawaited(_executeSync(runId, forceFresh: true));
       return;
     }
 
-    _isPaused = false;
-    _pausedAt = null;
+    setPaused(false);
+    clearPausedAt();
     notifyListeners();
   }
 
-  /// Membatalkan proses sinkronisasi
   void cancelSync() {
-    if (_isCompleted) return;
+    if (isCompleted) return;
     _isCancelled = true;
-    _pausedAt = null;
+    clearPausedAt();
     unawaited(ProgressCheckpointStore.instance.clearStaffSyncCheckpoint());
     notifyListeners();
   }
 
-  /// Menutup status sinkronisasi & menghilangkan bubble setelah selesai
+  @override
   void dismiss() {
-    _isDismissed = true;
+    setDismissed(true);
     _isSyncing = false;
-    _isCompleted = false;
+    setCompleted(false);
     _progress = null;
     notifyListeners();
   }
 
-  /// Reset status untuk keperluan pengujian
   @visibleForTesting
   void reset() {
     resetStaffDhkpSyncReportDialogForTesting();
-    _syncRunId++;
+    resetBaseLifecycle();
     _isSyncing = false;
     _isSheetOpen = false;
-    _isPaused = false;
     _isCancelled = false;
-    _isCompleted = false;
-    _isDismissed = false;
     _progress = null;
     _outcome = null;
-    _client = null;
-    _tahun = null;
-    _bloks = const [];
-    _scopeKey = '';
-    _pausedAt = null;
-    _nextPageBb = 1;
-    _nextPageSb = 1;
-    _bbCompleted = false;
+    _activeRequest = null;
+    _resetPagination();
     notifyListeners();
-  }
-
-  @override
-  void dispose() {
-    _actionSub?.cancel();
-    super.dispose();
   }
 }

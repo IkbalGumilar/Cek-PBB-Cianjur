@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -12,6 +13,164 @@ import '../ui/app_design_system.dart';
 import '../user_friendly_error.dart';
 import '../va_result.dart';
 import '../va_view_screen.dart';
+
+/// Menampilkan dialog indikator proses non-dismissible selama [task] berjalan,
+/// lalu menampilkan dialog kesalahan seragam jika terjadi kegagalan.
+Future<T?> runWithBlockingProgress<T>(
+  BuildContext context, {
+  required Future<T> Function() task,
+  String fallbackError = 'Terjadi kesalahan. Silakan coba lagi.',
+  String? Function(Object error)? customErrorMapper,
+}) async {
+  showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => const Center(child: CircularProgressIndicator()),
+  );
+  try {
+    final result = await task();
+    if (!context.mounted) return null;
+    Navigator.pop(context);
+    return result;
+  } catch (e) {
+    if (!context.mounted) return null;
+    Navigator.pop(context);
+    final message =
+        customErrorMapper?.call(e) ??
+        friendlyErrorMessage(e, fallback: fallbackError);
+    await _showFailureDialog(context, message);
+    return null;
+  }
+}
+
+Future<void> _showFailureDialog(BuildContext context, String message) {
+  return showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Gagal'),
+      content: Text(message),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('OK'),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Kontrak polimorfik saluran pembayaran PBB (QRIS, Virtual Account, dsb.).
+abstract interface class PbbPaymentChannel {
+  String get buttonLabel;
+  String get confirmationTitle;
+  String get confirmationTerms;
+  String get fallbackErrorMessage;
+
+  bool isAvailableFor(TagihanYearRow row);
+  String? unavailableMessageFor(TagihanYearRow row);
+  String? mapKnownError(Object error);
+
+  Future<Widget> createPaymentScreen({
+    required PbbClient client,
+    required String nop,
+    required TagihanYearRow row,
+  });
+}
+
+/// Implementasi saluran pembayaran QRIS PBB Kabupaten Cianjur.
+class QrisPaymentChannel implements PbbPaymentChannel {
+  const QrisPaymentChannel();
+
+  @override
+  String get buttonLabel => 'Bayar QRIS';
+
+  @override
+  String get confirmationTitle => 'PEMBAYARAN QRIS PBB KABUPATEN CIANJUR';
+
+  @override
+  String get confirmationTerms =>
+      '1. Pembayaran QRIS berlaku selama 1 jam\n'
+      '2. Pembayaran dapat dilakukan melalui penyedia pembayaran QRIS\n'
+      '3. Jika Setuju, dalam 1 jam kedepan pembayaran hanya dapat dilakukan melalui QRIS\n'
+      '4. QRIS tersebut hanya berlaku untuk 1 x pembayaran';
+
+  @override
+  String get fallbackErrorMessage =>
+      'Gagal membuat kode QRIS. Silakan coba lagi.';
+
+  @override
+  bool isAvailableFor(TagihanYearRow row) => true;
+
+  @override
+  String? unavailableMessageFor(TagihanYearRow row) => null;
+
+  @override
+  String? mapKnownError(Object error) =>
+      error is QrisGenerationError ? error.message : null;
+
+  @override
+  Future<Widget> createPaymentScreen({
+    required PbbClient client,
+    required String nop,
+    required TagihanYearRow row,
+  }) async {
+    final qris = await client.generateQrisPbb(nop: nop, tahun: row.tahun);
+    return QrisViewScreen(result: qris, nop: nop, tahun: row.tahun);
+  }
+}
+
+/// Implementasi saluran pembayaran Virtual Account Bank BJB.
+class VaPaymentChannel implements PbbPaymentChannel {
+  const VaPaymentChannel();
+
+  @override
+  String get buttonLabel => 'Bayar VA';
+
+  @override
+  String get confirmationTitle => 'PEMBAYARAN VIRTUAL ACCOUNT BANK BJB';
+
+  @override
+  String get confirmationTerms =>
+      '1. Pembayaran VA berlaku selama 1 jam\n'
+      '2. Pembayaran dapat dilakukan melalui penyedia pembayaran VA\n'
+      '3. Jika Setuju, dalam 1 jam kedepan pembayaran hanya dapat dilakukan melalui VA\n'
+      '4. VA tersebut hanya berlaku untuk 1 x pembayaran';
+
+  @override
+  String get fallbackErrorMessage =>
+      'Gagal membuat Virtual Account. Silakan coba lagi.';
+
+  @override
+  bool isAvailableFor(TagihanYearRow row) => row.paymentCodeVa != null;
+
+  @override
+  String? unavailableMessageFor(TagihanYearRow row) =>
+      'Pembayaran VA tidak tersedia untuk tahun ${row.tahun}.';
+
+  @override
+  String? mapKnownError(Object error) =>
+      error is VaGenerationError ? error.message : null;
+
+  @override
+  Future<Widget> createPaymentScreen({
+    required PbbClient client,
+    required String nop,
+    required TagihanYearRow row,
+  }) async {
+    final paymentCode = row.paymentCodeVa!;
+    final va = await client.generateVaPbb(
+      nop: nop,
+      tahun: row.tahun,
+      paymentCode: paymentCode,
+    );
+    return VaViewScreen(
+      result: va,
+      nop: nop,
+      tahun: row.tahun,
+      paymentCode: paymentCode,
+    );
+  }
+}
 
 class StatusBayarResultCard extends StatelessWidget {
   final PbbResult result;
@@ -33,51 +192,27 @@ class StatusBayarResultCard extends StatelessWidget {
     BuildContext context, {
     bool directPrint = false,
   }) async {
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const Center(child: CircularProgressIndicator()),
+    final bytes = await runWithBlockingProgress<Uint8List>(
+      context,
+      task: () => client.fetchBuktiBayarPdf(nop: nop, tahun: tahun),
+      fallbackError: 'Gagal memuat dokumen bukti bayar. Silakan coba lagi.',
     );
-    try {
-      final bytes = await client.fetchBuktiBayarPdf(nop: nop, tahun: tahun);
-      if (!context.mounted) return;
-      Navigator.pop(context);
-      final fileName =
-          'Bukti Bayar (${result.namaWajibPajak ?? nop}) No. (${nopBlok(nop)}) (${nopWilayah(nop)}) ($tahun).pdf';
-      if (directPrint) {
-        await DocumentPreviewScreen.printOrPreview(
-          context,
-          pdfBytes: bytes,
-          fileName: fileName,
-        );
-      } else {
-        await Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (_) =>
-                DocumentPreviewScreen(pdfBytes: bytes, fileName: fileName),
-          ),
-        );
-      }
-    } catch (e) {
-      if (!context.mounted) return;
-      Navigator.pop(context);
-      showDialog(
-        context: context,
-        builder: (_) => AlertDialog(
-          title: const Text('Gagal'),
-          content: Text(
-            friendlyErrorMessage(
-              e,
-              fallback: 'Gagal memuat dokumen bukti bayar. Silakan coba lagi.',
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('OK'),
-            ),
-          ],
+    if (bytes == null || !context.mounted) return;
+
+    final fileName =
+        'Bukti Bayar (${result.namaWajibPajak ?? nop}) No. (${nopBlok(nop)}) (${nopWilayah(nop)}) ($tahun).pdf';
+    if (directPrint) {
+      await DocumentPreviewScreen.printOrPreview(
+        context,
+        pdfBytes: bytes,
+        fileName: fileName,
+      );
+    } else {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) =>
+              DocumentPreviewScreen(pdfBytes: bytes, fileName: fileName),
         ),
       );
     }
@@ -143,6 +278,9 @@ class StatusBayarResultCard extends StatelessWidget {
 }
 
 class TagihanResultCard extends StatelessWidget {
+  static const PbbPaymentChannel _qrisChannel = QrisPaymentChannel();
+  static const PbbPaymentChannel _vaChannel = VaPaymentChannel();
+
   final TagihanResult result;
   final String nop;
   final PbbClient client;
@@ -157,91 +295,24 @@ class TagihanResultCard extends StatelessWidget {
     this.onOpenStatusBayar,
   });
 
-  Future<void> _payWithQris(BuildContext context, String tahun) async {
-    final agreed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text(
-          'PEMBAYARAN QRIS PBB KABUPATEN CIANJUR',
-          textAlign: TextAlign.center,
-        ),
-        content: const Text(
-          '1. Pembayaran QRIS berlaku selama 1 jam\n'
-          '2. Pembayaran dapat dilakukan melalui penyedia pembayaran QRIS\n'
-          '3. Jika Setuju, dalam 1 jam kedepan pembayaran hanya dapat dilakukan melalui QRIS\n'
-          '4. QRIS tersebut hanya berlaku untuk 1 x pembayaran',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Batal'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Setuju'),
-          ),
-        ],
-      ),
-    );
-
-    if (agreed != true || !context.mounted) return;
-
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const Center(child: CircularProgressIndicator()),
-    );
-
-    try {
-      final qris = await client.generateQrisPbb(nop: nop, tahun: tahun);
-      if (!context.mounted) return;
-      Navigator.pop(context);
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => QrisViewScreen(result: qris, nop: nop, tahun: tahun),
-        ),
-      );
-    } on QrisGenerationError catch (e) {
-      if (!context.mounted) return;
-      Navigator.pop(context);
-      _showError(context, e.message);
-    } catch (e) {
-      if (!context.mounted) return;
-      Navigator.pop(context);
-      _showError(
-        context,
-        friendlyErrorMessage(
-          e,
-          fallback: 'Gagal membuat kode QRIS. Silakan coba lagi.',
-        ),
-      );
-    }
-  }
-
-  Future<void> _payWithVa(BuildContext context, TagihanYearRow row) async {
-    final paymentCode = row.paymentCodeVa;
-    if (paymentCode == null) {
-      _showError(
-        context,
-        'Pembayaran VA tidak tersedia untuk tahun ${row.tahun}.',
-      );
+  Future<void> _payWithChannel(
+    BuildContext context, {
+    required PbbPaymentChannel channel,
+    required TagihanYearRow row,
+  }) async {
+    if (!channel.isAvailableFor(row)) {
+      final unavailable = channel.unavailableMessageFor(row);
+      if (unavailable != null) {
+        await _showFailureDialog(context, unavailable);
+      }
       return;
     }
 
     final agreed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text(
-          'PEMBAYARAN VIRTUAL ACCOUNT BANK BJB',
-          textAlign: TextAlign.center,
-        ),
-        content: const Text(
-          '1. Pembayaran VA berlaku selama 1 jam\n'
-          '2. Pembayaran dapat dilakukan melalui penyedia pembayaran VA\n'
-          '3. Jika Setuju, dalam 1 jam kedepan pembayaran hanya dapat dilakukan melalui VA\n'
-          '4. VA tersebut hanya berlaku untuk 1 x pembayaran',
-        ),
+        title: Text(channel.confirmationTitle, textAlign: TextAlign.center),
+        content: Text(channel.confirmationTerms),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -254,94 +325,40 @@ class TagihanResultCard extends StatelessWidget {
         ],
       ),
     );
-
     if (agreed != true || !context.mounted) return;
 
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const Center(child: CircularProgressIndicator()),
-    );
-
-    try {
-      final va = await client.generateVaPbb(
+    final screen = await runWithBlockingProgress<Widget>(
+      context,
+      task: () => channel.createPaymentScreen(
+        client: client,
         nop: nop,
-        tahun: row.tahun,
-        paymentCode: paymentCode,
-      );
-      if (!context.mounted) return;
-      Navigator.pop(context);
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => VaViewScreen(
-            result: va,
-            nop: nop,
-            tahun: row.tahun,
-            paymentCode: paymentCode,
-          ),
-        ),
-      );
-    } on VaGenerationError catch (e) {
-      if (!context.mounted) return;
-      Navigator.pop(context);
-      _showError(context, e.message);
-    } catch (e) {
-      if (!context.mounted) return;
-      Navigator.pop(context);
-      _showError(
-        context,
-        friendlyErrorMessage(
-          e,
-          fallback: 'Gagal membuat Virtual Account. Silakan coba lagi.',
-        ),
-      );
-    }
+        row: row,
+      ),
+      fallbackError: channel.fallbackErrorMessage,
+      customErrorMapper: channel.mapKnownError,
+    );
+    if (screen == null || !context.mounted) return;
+
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => screen),
+    );
   }
 
   Future<void> _previewTagihan(BuildContext context) async {
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const Center(child: CircularProgressIndicator()),
+    final bytes = await runWithBlockingProgress<Uint8List>(
+      context,
+      task: () => client.fetchTagihanPdf(nop: nop),
+      fallbackError: 'Gagal memuat dokumen tagihan. Silakan coba lagi.',
     );
-    try {
-      final bytes = await client.fetchTagihanPdf(nop: nop);
-      if (!context.mounted) return;
-      Navigator.pop(context);
-      final fileName =
-          'Tagihan PBB (${result.namaWajibPajak}) No. (${nopBlok(nop)}) (${nopWilayah(nop)}).pdf';
-      await DocumentPreviewScreen.printOrPreview(
-        context,
-        pdfBytes: bytes,
-        fileName: fileName,
-      );
-    } catch (e) {
-      if (!context.mounted) return;
-      Navigator.pop(context);
-      _showError(
-        context,
-        friendlyErrorMessage(
-          e,
-          fallback: 'Gagal memuat dokumen tagihan. Silakan coba lagi.',
-        ),
-      );
-    }
-  }
+    if (bytes == null || !context.mounted) return;
 
-  void _showError(BuildContext context, String message) {
-    showDialog(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Gagal'),
-        content: Text(message),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('OK'),
-          ),
-        ],
-      ),
+    final fileName =
+        'Tagihan PBB (${result.namaWajibPajak}) No. (${nopBlok(nop)}) (${nopWilayah(nop)}).pdf';
+    await DocumentPreviewScreen.printOrPreview(
+      context,
+      pdfBytes: bytes,
+      fileName: fileName,
     );
   }
 
@@ -499,17 +516,25 @@ class TagihanResultCard extends StatelessWidget {
                           ),
                           DataCell(
                             FilledButton(
-                              onPressed: () => _payWithQris(context, r.tahun),
-                              child: const Text('Bayar QRIS'),
+                              onPressed: () => _payWithChannel(
+                                context,
+                                channel: _qrisChannel,
+                                row: r,
+                              ),
+                              child: Text(_qrisChannel.buttonLabel),
                             ),
                           ),
                           if (Platform.isAndroid)
                             DataCell(
-                              r.paymentCodeVa == null
+                              !_vaChannel.isAvailableFor(r)
                                   ? const Text('-')
                                   : FilledButton(
-                                      onPressed: () => _payWithVa(context, r),
-                                      child: const Text('Bayar VA'),
+                                      onPressed: () => _payWithChannel(
+                                        context,
+                                        channel: _vaChannel,
+                                        row: r,
+                                      ),
+                                      child: Text(_vaChannel.buttonLabel),
                                     ),
                             ),
                         ],

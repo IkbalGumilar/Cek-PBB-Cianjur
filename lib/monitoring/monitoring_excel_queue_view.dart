@@ -1,11 +1,8 @@
-import 'dart:io';
-
 import 'package:material_ui/material_ui.dart';
 
-import '../download_helper.dart';
-import '../native_file_helper.dart';
 import '../staff_portal_client.dart';
 import '../user_friendly_error.dart';
+import 'staff_export_coordinator.dart';
 
 /// Tampilan antrean unduhan berkas Excel dari server Bapenda (`loadDataDownloadExcel...`).
 /// Menampilkan status berkas (Siap Diunduh atau Sedang Diproses), tautan unduhan langsung,
@@ -86,28 +83,12 @@ class _MonitoringExcelQueueViewState extends State<MonitoringExcelQueueView> {
 
     try {
       final bytes = await widget.client.downloadMonitoringExcelFile(fileName);
-      final location = await DownloadHelper.saveBytes(bytes, fileName);
-      if (!mounted || location == null) return;
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Tersimpan: ${friendlyFileName(location)}'),
-          action: isDesktopPlatform
-              ? SnackBarAction(
-                  label: 'Buka Folder',
-                  onPressed: () => NativeFileHelper.showInFileManager(location),
-                )
-              : (Platform.isAndroid
-                    ? SnackBarAction(
-                        label: 'Bagikan',
-                        onPressed: () => NativeFileHelper.shareBytes(
-                          bytes: bytes,
-                          fileName: fileName,
-                          mimeType: DownloadHelper.mimeTypeFor(fileName),
-                        ),
-                      )
-                    : null),
-        ),
+      if (!mounted) return;
+      await StaffExportCoordinator.saveBytesWithFeedback(
+        context,
+        bytes: bytes,
+        fileName: fileName,
+        allowAndroidShareAction: true,
       );
     } catch (e) {
       if (!mounted) return;

@@ -9,6 +9,7 @@ import '../desktop_accent_color_helper.dart';
 import '../theme_controller.dart';
 import '../unity_lerp_widgets.dart';
 import '../user_friendly_error.dart';
+import 'settings_components.dart';
 
 /// Halaman terpisah untuk pengaturan Tema & Tampilan.
 class ThemeSettingsScreen extends StatelessWidget {
@@ -23,19 +24,14 @@ class ThemeSettingsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Tema & Tampilan')),
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            ThemeSettingsSection(
-              controller: themeController,
-              isMaterialYouSupported: isMaterialYouSupported,
-            ),
-          ],
+    return SettingsPageScaffold(
+      title: 'Tema & Tampilan',
+      children: [
+        ThemeSettingsSection(
+          controller: themeController,
+          isMaterialYouSupported: isMaterialYouSupported,
         ),
-      ),
+      ],
     );
   }
 }
@@ -228,101 +224,60 @@ class _ThemeSettingsSectionState extends State<ThemeSettingsSection>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Card(
-          elevation: 0,
-          color: scheme.surfaceContainerLow,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(
-              color: scheme.outlineVariant.withValues(alpha: 0.5),
-            ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Icon(Icons.brightness_6_outlined, color: scheme.primary),
-                    const SizedBox(width: 10),
-                    Text(
-                      'Mode Tema',
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Pilih tampilan layar yang paling nyaman dilihat.',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 14),
-                DropdownButtonFormField<AppThemeMode>(
-                  key: ValueKey(currentMode),
-                  initialValue: currentMode,
-                  decoration: InputDecoration(
-                    labelText: 'Tampilan Layar',
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 12,
-                    ),
+        SettingsSectionCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const SettingsSectionHeader(
+                icon: Icons.brightness_6_outlined,
+                title: 'Mode Tema',
+                description: 'Pilih tampilan layar yang paling nyaman dilihat.',
+              ),
+              const SizedBox(height: 14),
+              DropdownButtonFormField<AppThemeMode>(
+                key: ValueKey(currentMode),
+                initialValue: currentMode,
+                decoration: InputDecoration(
+                  labelText: 'Tampilan Layar',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
                   ),
-                  items: AppThemeMode.values.map((mode) {
-                    return DropdownMenuItem<AppThemeMode>(
-                      value: mode,
-                      child: Row(
-                        children: [
-                          Icon(modeIcon(mode), size: 20),
-                          const SizedBox(width: 10),
-                          Text(modeLabel(mode)),
-                        ],
-                      ),
-                    );
-                  }).toList(),
-                  onChanged: (mode) {
-                    if (mode != null) {
-                      widget.controller.setMode(mode);
-                    }
-                  },
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
                 ),
-              ],
-            ),
+                items: AppThemeMode.values.map((mode) {
+                  return DropdownMenuItem<AppThemeMode>(
+                    value: mode,
+                    child: Row(
+                      children: [
+                        Icon(modeIcon(mode), size: 20),
+                        const SizedBox(width: 10),
+                        Text(modeLabel(mode)),
+                      ],
+                    ),
+                  );
+                }).toList(),
+                onChanged: (mode) {
+                  if (mode != null) {
+                    widget.controller.setMode(mode);
+                  }
+                },
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 14),
-        Card(
-          elevation: 0,
-          color: scheme.surfaceContainerLow,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(
-              color: scheme.outlineVariant.withValues(alpha: 0.5),
-            ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Icon(Icons.palette_outlined, color: scheme.primary),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Warna Aplikasi',
-                        style: Theme.of(context).textTheme.titleMedium
-                            ?.copyWith(fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                    if (!useMaterialYou)
-                      Container(
+        SettingsSectionCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SettingsSectionHeader(
+                icon: Icons.palette_outlined,
+                title: 'Warna Aplikasi',
+                trailing: !useMaterialYou
+                    ? Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 10,
                           vertical: 4,
@@ -356,9 +311,9 @@ class _ThemeSettingsSectionState extends State<ThemeSettingsSection>
                             ),
                           ],
                         ),
-                      ),
-                  ],
-                ),
+                      )
+                    : null,
+              ),
                 if (_materialYouSupported) ...[
                   const SizedBox(height: 8),
                   SwitchListTile(
@@ -489,7 +444,6 @@ class _ThemeSettingsSectionState extends State<ThemeSettingsSection>
                 ],
               ],
             ),
-          ),
         ),
       ],
     );

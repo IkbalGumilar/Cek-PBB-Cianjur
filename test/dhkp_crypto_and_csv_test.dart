@@ -362,18 +362,46 @@ void main() {
     );
 
     test(
-      '4. Legacy backup (DKHP AES-256-CBC) remains readable without breaking backward compatibility',
+      '4. Legacy backups (DKHP v1 & CPBB) are detected and rejected without hardcoded secrets',
       () async {
-        final plain = Uint8List.fromList(utf8.encode('Legacy Paket DHKP v1'));
-        final encrypted = DhkpCrypto.encryptLegacyBytes(plain);
+        final legacyDkhp = Uint8List.fromList([
+          ...DhkpCrypto.magic,
+          ...List<int>.filled(32, 0xAA),
+        ]);
+        final legacyCpbb = Uint8List.fromList([
+          ...DhkpCrypto.cpbbMagic,
+          ...List<int>.filled(32, 0xBB),
+        ]);
 
-        expect(DhkpCrypto.isEncrypted(encrypted), isTrue);
-        expect(DhkpCrypto.isLegacyCbcFormat(encrypted), isTrue);
-        expect(DhkpCrypto.isDkh2Format(encrypted), isFalse);
-        expect(DhkpCrypto.isPasswordProtected(encrypted), isFalse);
+        expect(DhkpCrypto.isEncrypted(legacyDkhp), isTrue);
+        expect(DhkpCrypto.isLegacyCbcFormat(legacyDkhp), isTrue);
+        expect(DhkpCrypto.isLegacyFormat(legacyDkhp), isTrue);
+        expect(DhkpCrypto.isDkh2Format(legacyDkhp), isFalse);
+        expect(DhkpCrypto.isPasswordProtected(legacyDkhp), isFalse);
 
-        final decrypted = await DhkpCrypto.decryptBytes(encrypted);
-        expect(decrypted, equals(plain));
+        expect(DhkpCrypto.isEncrypted(legacyCpbb), isTrue);
+        expect(DhkpCrypto.isLegacyCpbbFormat(legacyCpbb), isTrue);
+        expect(DhkpCrypto.isLegacyFormat(legacyCpbb), isTrue);
+        expect(DhkpCrypto.isDkh2Format(legacyCpbb), isFalse);
+
+        await expectLater(
+          () => DhkpCrypto.decryptBytes(legacyDkhp),
+          throwsA(
+            allOf(
+              isA<UnsupportedLegacyBackupException>(),
+              isA<FormatException>(),
+            ),
+          ),
+        );
+        await expectLater(
+          () => DhkpCrypto.decryptBytes(legacyCpbb),
+          throwsA(
+            allOf(
+              isA<UnsupportedLegacyBackupException>(),
+              isA<FormatException>(),
+            ),
+          ),
+        );
       },
     );
 

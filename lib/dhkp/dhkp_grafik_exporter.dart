@@ -4,44 +4,35 @@ import 'package:material_ui/material_ui.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
-import '../tagihan_result.dart' show formatRupiah;
+import '../base_table_exporter.dart';
 import 'dhkp_grafik_analytics.dart';
+import 'dhkp_grafik_tab_spec.dart';
 
-String _cleanPdfText(String text) {
-  if (text.isEmpty) return text;
-  final replaced = text
-      .replaceAll('•', '-')
-      .replaceAll('—', '-')
-      .replaceAll('–', '-') // Konversi en-dash ke tanda minus biasa
-      .replaceAll('“', '"')
-      .replaceAll('”', '"')
-      .replaceAll('‘', "'")
-      .replaceAll('’', "'")
-      .replaceAll('…', '...')
-      .replaceAll('✓', '[Lunas]')
-      .replaceAll('✔', '[Lunas]')
-      .replaceAll('🎯', '[Target]')
-      .replaceAll('⛔', '[Blacklist]')
-      .replaceAll('⏳', '[Belum Bayar]')
-      .replaceAll('≥', '>=')
-      .replaceAll('≤', '<=')
-      .replaceAll('\u00A0', ' ');
+/// Input data tabel untuk [DhkpGrafikExporter].
+class DhkpGrafikExportData {
+  final List<DhkpGroupInfo> groups;
+  final DhkpGrafikTab activeTab;
 
-  final buffer = StringBuffer();
-  for (final rune in replaced.runes) {
-    if (rune == 10 || rune == 13 || rune == 9) {
-      buffer.writeCharCode(rune);
-    } else if ((rune >= 32 && rune <= 126) || (rune >= 160 && rune <= 255)) {
-      buffer.writeCharCode(rune);
-    } else {
-      buffer.write(' ');
-    }
-  }
-  return buffer.toString();
+  const DhkpGrafikExportData({
+    required this.groups,
+    required this.activeTab,
+  });
 }
 
-class DhkpGrafikExporter {
-  const DhkpGrafikExporter._();
+/// Pengekspor visual dan tabel ringkasan Grafik DHKP berbasis Template Method
+/// [BaseTableExporter], mendelegasikan skema kolom PDF ke [DhkpGrafikTabSpec].
+class DhkpGrafikExporter extends BaseTableExporter<DhkpGrafikExportData> {
+  const DhkpGrafikExporter();
+
+  static const DhkpGrafikExporter instance = DhkpGrafikExporter();
+
+  @override
+  List<String> headersFor(DhkpGrafikExportData data) =>
+      DhkpGrafikTabSpec.of(data.activeTab).buildPdfTable(data.groups).headers;
+
+  @override
+  List<List<String>> mapRows(DhkpGrafikExportData data) =>
+      DhkpGrafikTabSpec.of(data.activeTab).buildPdfTable(data.groups).rows;
 
   static String buildSafeFileName(String title, String ext) {
     final clean = title
@@ -66,38 +57,10 @@ class DhkpGrafikExporter {
         ? 'Cakupan: Dusun $drillDownDusun (Per Blok)'
         : (groupByDusun ? 'Cakupan: Semua Dusun' : 'Cakupan: Semua Blok');
 
-    final cleanTitle = _cleanPdfText(title);
-    final cleanSubtitle = _cleanPdfText(subtitle);
-    final cleanScope = _cleanPdfText(scopeLabel);
-
-    final rawHeaders = [
-      activeTab == DhkpGrafikTab.trenBulanan ? 'Bulan' : 'Wilayah',
-      'Objek Lunas',
-      activeTab == DhkpGrafikTab.trenBulanan
-          ? 'Nominal Pembayaran'
-          : 'Sudah Bayar',
-      if (activeTab != DhkpGrafikTab.trenBulanan) 'Belum Bayar',
-      activeTab == DhkpGrafikTab.trenBulanan ? '% Porsi' : 'Persentase',
-    ];
-    final headers = rawHeaders.map(_cleanPdfText).toList();
-
-    final data = [
-      for (final g in groups)
-        activeTab == DhkpGrafikTab.trenBulanan
-            ? [
-                _cleanPdfText(g.label),
-                '${g.lunasNop}',
-                formatRupiah(g.lunasNominal),
-                '${g.lunasPct.toStringAsFixed(1)}%',
-              ]
-            : [
-                _cleanPdfText(g.label),
-                '${g.lunasNop}/${g.totalNop}',
-                formatRupiah(g.lunasNominal),
-                formatRupiah(g.belumBayarNominal),
-                '${g.lunasPct.toStringAsFixed(1)}%',
-              ],
-    ];
+    final cleanTitle = BaseTableExporter.cleanPdfText(title);
+    final cleanSubtitle = BaseTableExporter.cleanPdfText(subtitle);
+    final cleanScope = BaseTableExporter.cleanPdfText(scopeLabel);
+    final table = DhkpGrafikTabSpec.of(activeTab).buildPdfTable(groups);
 
     doc.addPage(
       pw.MultiPage(
@@ -147,8 +110,8 @@ class DhkpGrafikExporter {
               ),
               cellStyle: const pw.TextStyle(fontSize: 9),
               cellAlignment: pw.Alignment.centerLeft,
-              headers: headers,
-              data: data,
+              headers: table.headers,
+              data: table.rows,
             ),
           ],
         ],

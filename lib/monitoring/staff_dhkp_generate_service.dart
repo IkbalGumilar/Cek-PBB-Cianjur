@@ -13,7 +13,8 @@ import '../dusun_data.dart';
 import '../nop_helper.dart';
 import '../staff_portal_client.dart';
 import '../user_friendly_error.dart';
-import 'staff_dhkp_sync_service.dart' show ParsedStaffRow, StaffDhkpSyncService;
+import 'staff_paginated_table_fetcher.dart';
+import 'staff_table_row_parser.dart';
 
 /// Progres proses pembuatan (Generate) data DHKP
 class StaffDhkpGenerateProgress {
@@ -173,53 +174,6 @@ class StaffDhkpGenerateService {
     );
   }
 
-  Future<({MonitoringTableResult result, Duration elapsed})> _fetchPageWithRetry({
-    required Future<MonitoringTableResult> Function() fetcher,
-    required String label,
-    required int page,
-    required int maxRetries,
-    required Duration retryBaseDelay,
-    required void Function(String status) notify,
-    bool Function()? shouldCancel,
-  }) async {
-    var attempt = 0;
-    while (true) {
-      attempt++;
-      final sw = Stopwatch()..start();
-      MonitoringTableResult tableResult;
-      try {
-        tableResult = await fetcher();
-      } catch (e) {
-        tableResult = MonitoringTableResult(
-          headers: const [],
-          rows: const [],
-          errorMessage:
-              'Gangguan koneksi pada halaman $page: ${friendlyErrorMessage(e)}',
-        );
-      }
-      sw.stop();
-
-
-      final hasError =
-          tableResult.errorMessage != null && tableResult.rows.isEmpty;
-      if (!hasError || attempt > maxRetries) {
-        return (result: tableResult, elapsed: sw.elapsed);
-      }
-
-      if (shouldCancel?.call() ?? false) {
-        return (result: tableResult, elapsed: sw.elapsed);
-      }
-
-      final backoffMs = retryBaseDelay.inMilliseconds * attempt;
-      notify(
-        'Server sibuk saat memuat $label Hal $page. Mencoba ulang ($attempt/$maxRetries)...',
-      );
-      if (backoffMs > 0) {
-        await Future.delayed(Duration(milliseconds: backoffMs));
-      }
-    }
-  }
-
   Future<StaffDhkpGenerateOutcome> generateAndApply({
     required StaffPortalClient client,
     String? tahun,
@@ -257,6 +211,9 @@ class StaffDhkpGenerateService {
     final effTahunLabel = effTahunAwal == effTahunAkhir
         ? effTahunAwal
         : '$effTahunAwal s/d $effTahunAkhir';
+    final singleYearDefault = effTahunAwal == effTahunAkhir
+        ? effTahunAwal
+        : null;
 
     final resolvedWilayah = resolveWilayahParameters(
       kelurahanCode: kelurahanCode,
@@ -265,6 +222,20 @@ class StaffDhkpGenerateService {
       kecamatanName: kecamatanName,
       clientKelurahanCode: client.activeKelurahanCode,
       clientKecamatanCode: client.activeKecamatanCode,
+    );
+
+    StaffDhkpGenerateOutcome failureOutcome({
+      String? errorMessage,
+      bool isCancelled = false,
+    }) => StaffDhkpGenerateOutcome(
+      success: false,
+      tahun: effTahunLabel,
+      desaName: resolvedWilayah.desaName,
+      kecamatanName: resolvedWilayah.kecName,
+      kecamatanCode: resolvedWilayah.kecCode3,
+      kelurahanCode: resolvedWilayah.kelCode3,
+      errorMessage: errorMessage,
+      isCancelled: isCancelled,
     );
 
     final trimmedEncryptionPassword = encryptionPassword?.trim();
@@ -278,15 +249,7 @@ class StaffDhkpGenerateService {
         effectiveEncryptionPassword,
       );
       if (passwordError != null) {
-        return StaffDhkpGenerateOutcome(
-          success: false,
-          tahun: effTahunLabel,
-          desaName: resolvedWilayah.desaName,
-          kecamatanName: resolvedWilayah.kecName,
-          kecamatanCode: resolvedWilayah.kecCode3,
-          kelurahanCode: resolvedWilayah.kelCode3,
-          errorMessage: passwordError,
-        );
+        return failureOutcome(errorMessage: passwordError);
       }
     }
 
@@ -302,138 +265,86 @@ class StaffDhkpGenerateService {
         }
       }
 
-      final bbRows = <ParsedStaffRow>[];
-      final sbRows = <ParsedStaffRow>[];
+      bool matchesDusunFilter(ParsedStaffRow row) {
+        if (!filterByDusunBlocks || allowedBlocks.isEmpty) return true;
+        return allowedBlocks.contains(nopBlok(row.nop));
+      }
 
-      int pageBb = 0;
-      int estimatedTotalPagesBb = 1;
-      int pageSb = 0;
-      int estimatedTotalPagesSb = 1;
+      var pageBb = 0;
+      var estimatedTotalPagesBb = 1;
+      var bbCount = 0;
+      var pageSb = 0;
+      var estimatedTotalPagesSb = 1;
+      var sbCount = 0;
 
       void notify(String status) {
-        final totalEstPages = estimatedTotalPagesBb + estimatedTotalPagesSb;
-        final currentTotalPage = pageBb + pageSb;
         onProgress?.call(
           StaffDhkpGenerateProgress(
-            currentPage: currentTotalPage,
-            estimatedTotalPages: totalEstPages,
-            checkedRecords: bbRows.length + sbRows.length,
-            belumBayarCount: bbRows.length,
-            sudahBayarCount: sbRows.length,
+            currentPage: pageBb + pageSb,
+            estimatedTotalPages: estimatedTotalPagesBb + estimatedTotalPagesSb,
+            checkedRecords: bbCount + sbCount,
+            belumBayarCount: bbCount,
+            sudahBayarCount: sbCount,
             currentStatus: status,
           ),
         );
       }
 
-      // 1. UNDUH SELURUH BELUM BAYAR (BB) DARI SERVER BAPENDA
-      int page = 1;
-      bool hasMoreBb = true;
-      String? bbError;
+      final fetcher = StaffPaginatedTableFetcher(
+        config: StaffPaginatedFetchConfig(
+          pacingDelay: pacingDelay,
+          retryBaseDelay: retryBaseDelay,
+          maxRetriesPerPage: maxRetriesPerPage,
+          maxPages: maxPages,
+          slowResponsePenalty: const Duration(milliseconds: 650),
+        ),
+      );
+
       final now = DateTime.now();
       final effectiveCutoff =
           '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
 
-      while (hasMoreBb) {
-        if (shouldCancel?.call() ?? false) {
-          return StaffDhkpGenerateOutcome(
-            success: false,
-            tahun: effTahunLabel,
-            desaName: resolvedWilayah.desaName,
-            kecamatanName: resolvedWilayah.kecName,
-            kecamatanCode: resolvedWilayah.kecCode3,
-            kelurahanCode: resolvedWilayah.kelCode3,
-            isCancelled: true,
+      // 1. UNDUH SELURUH BELUM BAYAR (BB) DARI SERVER BAPENDA
+      final bbResult = await fetcher.fetchAll(
+        label: 'Belum Bayar',
+        defaultTahun: singleYearDefault,
+        rowFilter: matchesDusunFilter,
+        shouldCancel: shouldCancel,
+        onStatus: notify,
+        formatError: (e, page) =>
+            'Gangguan koneksi pada halaman $page: ${friendlyErrorMessage(e)}',
+        onPageStart: (page) {
+          pageBb = page;
+          notify('Memuat Belum Bayar (Halaman $page)...');
+        },
+        onPageParsed: (p) {
+          estimatedTotalPagesBb = p.estimatedTotalPages;
+          bbCount = p.parsedRowCount;
+          notify(
+            'Belum Bayar: Hal ${p.currentPage} dari $estimatedTotalPagesBb ($bbCount SPPT)...',
           );
-        }
-
-        pageBb = page;
-        notify('Memuat Belum Bayar (Halaman $page)...');
-
-        final fetched = await _fetchPageWithRetry(
-          fetcher: () => client.fetchBelumBayar(
-            tglCutoff: effectiveCutoff,
-            tahunAwal: effTahunAwal,
-            tahunAkhir: effTahunAkhir,
-            bukuMin: bukuMin,
-            bukuMax: bukuMax,
-            kelurahan: effKel,
-            kecamatan: effKec,
-            page: page,
-          ),
-          label: 'Belum Bayar',
+        },
+        fetchPage: (page) => client.fetchBelumBayar(
+          tglCutoff: effectiveCutoff,
+          tahunAwal: effTahunAwal,
+          tahunAkhir: effTahunAkhir,
+          bukuMin: bukuMin,
+          bukuMax: bukuMax,
+          kelurahan: effKel,
+          kecamatan: effKec,
           page: page,
-          maxRetries: maxRetriesPerPage,
-          retryBaseDelay: retryBaseDelay,
-          notify: notify,
-          shouldCancel: shouldCancel,
-        );
-        final tableResult = fetched.result;
+        ),
+      );
 
-        if (tableResult.errorMessage != null && tableResult.rows.isEmpty) {
-          bbError = tableResult.errorMessage;
-          break;
-        }
-
-        if (tableResult.rows.isEmpty) break;
-
-        if (tableResult.totalRecords > 0) {
-          estimatedTotalPagesBb = (tableResult.totalRecords / 50).ceil();
-          if (estimatedTotalPagesBb < 1) estimatedTotalPagesBb = 1;
-        }
-
-        final headers = tableResult.headers;
-        for (final row in tableResult.rows) {
-          final parsed = StaffDhkpSyncService.parseRow(
-            row,
-            headers,
-            defaultTahun: effTahunAwal == effTahunAkhir ? effTahunAwal : null,
-          );
-          if (parsed != null) {
-            if (filterByDusunBlocks && allowedBlocks.isNotEmpty) {
-              final blok = nopBlok(parsed.nop);
-              if (!allowedBlocks.contains(blok)) continue;
-            }
-            bbRows.add(parsed);
-          }
-        }
-
-        notify(
-          'Belum Bayar: Hal $page dari $estimatedTotalPagesBb (${bbRows.length} SPPT)...',
-        );
-
-        if (tableResult.hasNextPage && page < maxPages) {
-          page++;
-          // Pacing adaptif agar server V-Tax Bapenda tidak mengalami overload / crash
-          var adaptiveDelay = pacingDelay;
-          if (pacingDelay > Duration.zero &&
-              fetched.elapsed.inMilliseconds > 2000) {
-            adaptiveDelay += const Duration(milliseconds: 650);
-          }
-          if (adaptiveDelay > Duration.zero) {
-            await Future.delayed(adaptiveDelay);
-          }
-        } else {
-          hasMoreBb = false;
-        }
-      }
-
-      if (bbError != null) {
-        return StaffDhkpGenerateOutcome(
-          success: false,
-          tahun: effTahunLabel,
-          desaName: resolvedWilayah.desaName,
-          kecamatanName: resolvedWilayah.kecName,
-          kecamatanCode: resolvedWilayah.kecCode3,
-          kelurahanCode: resolvedWilayah.kelCode3,
+      if (bbResult.isCancelled) return failureOutcome(isCancelled: true);
+      if (bbResult.hasError) {
+        return failureOutcome(
           errorMessage:
-              'Pengunduhan Belum Bayar terhenti pada halaman $pageBb ($bbError). Data lokal tidak ditimpa demi menjaga keutuhan data.',
+              'Pengunduhan Belum Bayar terhenti pada halaman $pageBb (${bbResult.errorMessage}). Data lokal tidak ditimpa demi menjaga keutuhan data.',
         );
       }
 
       // 2. UNDUH SELURUH SUDAH BAYAR (SB) DARI SERVER BAPENDA
-      page = 1;
-      bool hasMoreSb = true;
-      String? sbError;
       final tglAwal = '$effTahunAwal-01-01';
       final endOfTargetYear = '$effTahunAkhir-12-31';
       // Gunakan tanggal hari ini bila lebih baru dari akhir tahun pajak agar pembayaran
@@ -442,111 +353,51 @@ class StaffDhkpGenerateService {
           ? effectiveCutoff
           : endOfTargetYear;
 
-      while (hasMoreSb) {
-        if (shouldCancel?.call() ?? false) {
-          return StaffDhkpGenerateOutcome(
-            success: false,
-            tahun: effTahunLabel,
-            desaName: resolvedWilayah.desaName,
-            kecamatanName: resolvedWilayah.kecName,
-            kecamatanCode: resolvedWilayah.kecCode3,
-            kelurahanCode: resolvedWilayah.kelCode3,
-            isCancelled: true,
+      final sbResult = await fetcher.fetchAll(
+        label: 'Sudah Bayar',
+        defaultTahun: singleYearDefault,
+        rowFilter: matchesDusunFilter,
+        shouldCancel: shouldCancel,
+        onStatus: notify,
+        formatError: (e, page) =>
+            'Gangguan koneksi pada halaman $page: ${friendlyErrorMessage(e)}',
+        onPageStart: (page) {
+          pageSb = page;
+          notify('Memuat Sudah Bayar (Halaman $page)...');
+        },
+        onPageParsed: (p) {
+          estimatedTotalPagesSb = p.estimatedTotalPages;
+          sbCount = p.parsedRowCount;
+          notify(
+            'Sudah Bayar: Hal ${p.currentPage} dari $estimatedTotalPagesSb ($sbCount SPPT)...',
           );
-        }
-
-        pageSb = page;
-        notify('Memuat Sudah Bayar (Halaman $page)...');
-
-        final fetched = await _fetchPageWithRetry(
-          fetcher: () => client.fetchSudahBayar(
-            tglBayarAwal: tglAwal,
-            tglBayarAkhir: tglAkhir,
-            tahunAwal: effTahunAwal,
-            tahunAkhir: effTahunAkhir,
-            bukuMin: bukuMin,
-            bukuMax: bukuMax,
-            kelurahan: effKel,
-            kecamatan: effKec,
-            page: page,
-          ),
-          label: 'Sudah Bayar',
+        },
+        fetchPage: (page) => client.fetchSudahBayar(
+          tglBayarAwal: tglAwal,
+          tglBayarAkhir: tglAkhir,
+          tahunAwal: effTahunAwal,
+          tahunAkhir: effTahunAkhir,
+          bukuMin: bukuMin,
+          bukuMax: bukuMax,
+          kelurahan: effKel,
+          kecamatan: effKec,
           page: page,
-          maxRetries: maxRetriesPerPage,
-          retryBaseDelay: retryBaseDelay,
-          notify: notify,
-          shouldCancel: shouldCancel,
-        );
-        final tableResult = fetched.result;
+        ),
+      );
 
-        if (tableResult.errorMessage != null && tableResult.rows.isEmpty) {
-          sbError = tableResult.errorMessage;
-          break;
-        }
-
-        if (tableResult.rows.isEmpty) break;
-
-        if (tableResult.totalRecords > 0) {
-          estimatedTotalPagesSb = (tableResult.totalRecords / 50).ceil();
-          if (estimatedTotalPagesSb < 1) estimatedTotalPagesSb = 1;
-        }
-
-        final headers = tableResult.headers;
-        for (final row in tableResult.rows) {
-          final parsed = StaffDhkpSyncService.parseRow(
-            row,
-            headers,
-            defaultTahun: effTahunAwal == effTahunAkhir ? effTahunAwal : null,
-          );
-          if (parsed != null) {
-            if (filterByDusunBlocks && allowedBlocks.isNotEmpty) {
-              final blok = nopBlok(parsed.nop);
-              if (!allowedBlocks.contains(blok)) continue;
-            }
-            sbRows.add(parsed);
-          }
-        }
-
-        notify(
-          'Sudah Bayar: Hal $page dari $estimatedTotalPagesSb (${sbRows.length} SPPT)...',
-        );
-
-        if (tableResult.hasNextPage && page < maxPages) {
-          page++;
-          var adaptiveDelay = pacingDelay;
-          if (pacingDelay > Duration.zero &&
-              fetched.elapsed.inMilliseconds > 2000) {
-            adaptiveDelay += const Duration(milliseconds: 650);
-          }
-          if (adaptiveDelay > Duration.zero) {
-            await Future.delayed(adaptiveDelay);
-          }
-        } else {
-          hasMoreSb = false;
-        }
-      }
-
-      if (sbError != null) {
-        return StaffDhkpGenerateOutcome(
-          success: false,
-          tahun: effTahunLabel,
-          desaName: resolvedWilayah.desaName,
-          kecamatanName: resolvedWilayah.kecName,
-          kecamatanCode: resolvedWilayah.kecCode3,
-          kelurahanCode: resolvedWilayah.kelCode3,
+      if (sbResult.isCancelled) return failureOutcome(isCancelled: true);
+      if (sbResult.hasError) {
+        return failureOutcome(
           errorMessage:
-              'Pengunduhan Sudah Bayar terhenti pada halaman $pageSb ($sbError). Data lokal tidak ditimpa demi menjaga keutuhan data.',
+              'Pengunduhan Sudah Bayar terhenti pada halaman $pageSb (${sbResult.errorMessage}). Data lokal tidak ditimpa demi menjaga keutuhan data.',
         );
       }
+
+      final bbRows = bbResult.rows;
+      final sbRows = sbResult.rows;
 
       if (bbRows.isEmpty && sbRows.isEmpty) {
-        return StaffDhkpGenerateOutcome(
-          success: false,
-          tahun: effTahunLabel,
-          desaName: resolvedWilayah.desaName,
-          kecamatanName: resolvedWilayah.kecName,
-          kecamatanCode: resolvedWilayah.kecCode3,
-          kelurahanCode: resolvedWilayah.kelCode3,
+        return failureOutcome(
           errorMessage:
               'Tidak ada data SPPT yang ditemukan untuk Desa ${resolvedWilayah.desaName} (${resolvedWilayah.vtaxKelCode}) tahun $effTahunLabel di portal staf.',
         );
@@ -562,139 +413,18 @@ class StaffDhkpGenerateService {
       };
 
       // 3. BANGUN RECORD DHKP
-      final recordsMap = <String, BlokRecord>{};
+      final recordList = _buildRecords(
+        bbRows: bbRows,
+        sbRows: sbRows,
+        previousByKey: previousByKey,
+        defaultTahun: effTahunAwal == effTahunAkhir
+            ? effTahunAwal
+            : effTahunAkhir,
+        kecName: resolvedWilayah.kecName,
+        desaName: resolvedWilayah.desaName,
+        targetPemdaThreshold: targetPemdaThreshold,
+      );
 
-      // Proses Belum Bayar
-      for (final parsed in bbRows) {
-        final rowTahun = parsed.tahun.isNotEmpty
-            ? parsed.tahun
-            : (effTahunAwal == effTahunAkhir ? effTahunAwal : effTahunAkhir);
-        final key = '${parsed.nop}|$rowTahun';
-        final prev = previousByKey[key];
-        final pokokVal = parseNominalRupiah(parsed.jumlahPbb);
-        final isTp = pokokVal >= targetPemdaThreshold;
-        final isZeroNominal = pokokVal == 0;
-        final cleanNominal = pokokVal > 0
-            ? cleanNominalRupiah(pokokVal)
-            : 'Rp 0';
-
-        recordsMap[key] = BlokRecord(
-          nop: parsed.nop,
-          namaWajibPajak: parsed.namaWp.isNotEmpty
-              ? parsed.namaWp
-              : 'WP ${nopBlok(parsed.nop)}/${nopWilayah(parsed.nop)}',
-          tahunBayar: rowTahun,
-          tanggalBayar: '',
-          jumlahPbb: cleanNominal,
-          statusBayar: isZeroNominal
-              ? 'Sudah Bayar'
-              : ((prev != null && (prev.isBermasalah || prev.isBlacklist))
-                    ? prev.statusBayar
-                    : 'Belum Bayar'),
-          alamatObjek: parsed.alamatOp.isNotEmpty
-              ? parsed.alamatOp
-              : 'Kp. Terdata Server',
-          alamatWp: parsed.alamatWp,
-          rtObjek: parsed.rtOp,
-          kecamatan: resolvedWilayah.kecName,
-          kelurahan: resolvedWilayah.desaName,
-          luasBumi: parsed.luasBumi,
-          njopBumi: parsed.njopBumi,
-          luasBangunan: parsed.luasBangunan,
-          njopBangunan: parsed.njopBangunan,
-          isTargetPemda: isTp,
-          namaFoto: prev?.namaFoto,
-          catatan: isZeroNominal
-              ? 'Sudah bayar (Ketetapan Rp 0 / Nihil)'
-              : (prev != null &&
-                        prev.catatan.isNotEmpty &&
-                        !prev.catatan.startsWith('Sudah bayar tanggal'))
-              ? prev.catatan
-              : '',
-        );
-      }
-
-      // Proses Sudah Bayar (timpa/tambahkan ke map)
-      for (final parsed in sbRows) {
-        final rowTahun = parsed.tahun.isNotEmpty
-            ? parsed.tahun
-            : (effTahunAwal == effTahunAkhir ? effTahunAwal : effTahunAkhir);
-        final key = '${parsed.nop}|$rowTahun';
-        final prev = previousByKey[key];
-        final pokokVal = parseNominalRupiah(parsed.jumlahPbb);
-        final isTp = pokokVal >= targetPemdaThreshold;
-        final cleanNominal = pokokVal > 0
-            ? cleanNominalRupiah(pokokVal)
-            : (parsed.jumlahPbb.isNotEmpty
-                  ? cleanNominalRupiah(parsed.jumlahPbb)
-                  : '-');
-        final existing = recordsMap[key];
-        final effTgl = parsed.tanggalBayar.isNotEmpty
-            ? parsed.tanggalBayar
-            : (existing?.tanggalBayar ?? '');
-        final catatanBayar = formatCatatanSudahBayar(effTgl, rowTahun);
-
-        if (existing != null) {
-          recordsMap[key] = existing.copyWith(
-            statusBayar: 'Sudah Bayar',
-            tanggalBayar: effTgl,
-            jumlahPbb: cleanNominal,
-            namaWajibPajak: parsed.namaWp.isNotEmpty
-                ? parsed.namaWp
-                : existing.namaWajibPajak,
-            alamatObjek: parsed.alamatOp.isNotEmpty
-                ? parsed.alamatOp
-                : existing.alamatObjek,
-            alamatWp: parsed.alamatWp.isNotEmpty
-                ? parsed.alamatWp
-                : existing.alamatWp,
-            rtObjek: parsed.rtOp.isNotEmpty ? parsed.rtOp : existing.rtObjek,
-            kecamatan: resolvedWilayah.kecName,
-            kelurahan: resolvedWilayah.desaName,
-            luasBumi: parsed.luasBumi.isNotEmpty
-                ? parsed.luasBumi
-                : existing.luasBumi,
-            njopBumi: parsed.njopBumi.isNotEmpty
-                ? parsed.njopBumi
-                : existing.njopBumi,
-            luasBangunan: parsed.luasBangunan.isNotEmpty
-                ? parsed.luasBangunan
-                : existing.luasBangunan,
-            njopBangunan: parsed.njopBangunan.isNotEmpty
-                ? parsed.njopBangunan
-                : existing.njopBangunan,
-            isTargetPemda: isTp,
-            catatan: catatanBayar,
-          );
-        } else {
-          recordsMap[key] = BlokRecord(
-            nop: parsed.nop,
-            namaWajibPajak: parsed.namaWp.isNotEmpty
-                ? parsed.namaWp
-                : 'WP ${nopBlok(parsed.nop)}/${nopWilayah(parsed.nop)}',
-            tahunBayar: rowTahun,
-            tanggalBayar: parsed.tanggalBayar,
-            jumlahPbb: cleanNominal,
-            statusBayar: 'Sudah Bayar',
-            alamatObjek: parsed.alamatOp.isNotEmpty
-                ? parsed.alamatOp
-                : 'Kp. Terdata Server',
-            alamatWp: parsed.alamatWp,
-            rtObjek: parsed.rtOp,
-            kecamatan: resolvedWilayah.kecName,
-            kelurahan: resolvedWilayah.desaName,
-            luasBumi: parsed.luasBumi,
-            njopBumi: parsed.njopBumi,
-            luasBangunan: parsed.luasBangunan,
-            njopBangunan: parsed.njopBangunan,
-            isTargetPemda: isTp,
-            namaFoto: prev?.namaFoto,
-            catatan: catatanBayar,
-          );
-        }
-      }
-
-      final recordList = recordsMap.values.toList();
       final targetDir =
           splitOutputDirectory ?? await AppStorage.getBackupsDirectory();
       if (!await targetDir.exists()) {
@@ -760,53 +490,17 @@ class StaffDhkpGenerateService {
       }
 
       // 5. OPSIONAL: TERAPKAN KE DATABASE LOKAL HANYA JIKA DIMINTA SECARA EKSPLISIT
-      // Proses generate standar TIDAK menghapus/menimpa data lokal sebelum pengguna
-      // memasang file `.dkhp` yang dihasilkan.
       if (applyToLocalDb) {
         notify('Mencadangkan data lama dan menerapkan data baru ke aplikasi...');
-        try {
-          final currentFile = await AppStorage.getDatabaseFile();
-          if (await currentFile.exists()) {
-            final backupDir = await AppStorage.getBackupsDirectory();
-            final ts = DateTime.now().millisecondsSinceEpoch;
-            await currentFile.copy(
-              '${backupDir.path}/cadangan_sebelum_generate_$ts.csv',
-            );
-          }
-        } catch (e) {
-          debugPrint(
-            'Warning: gagal membuat file cadangan sebelum menerapkan DHKP: $e',
-          );
-        }
-
-        final incomingYears = recordList
-            .map((r) => r.tahunBayar.trim())
-            .where((y) => y.isNotEmpty)
-            .toSet();
-        await BlokDataStore.instance.replaceByYears(
-          targetYears: incomingYears,
-          newRecords: recordList,
-        );
-
-        await saveActiveWilayah(
-          kecCode: resolvedWilayah.kecCode3,
-          kelCode: resolvedWilayah.kelCode3,
+        await _applyGeneratedRecordsLocally(
+          recordList: recordList,
+          kecCode3: resolvedWilayah.kecCode3,
+          kelCode3: resolvedWilayah.kelCode3,
           desaName: resolvedWilayah.desaName,
           kecName: resolvedWilayah.kecName,
-        );
-        await DusunData.instance.clearScope();
-        if (dusuns.isNotEmpty) {
-          await DusunData.instance.setDusuns(dusuns);
-        }
-        if (kantorDesaLat != null && kantorDesaLng != null) {
-          await DusunData.instance.setKantorDesaLocation(
-            kantorDesaLat,
-            kantorDesaLng,
-          );
-        }
-
-        DhkpWidgetSyncService.syncFromRecords(
-          await BlokDataStore.instance.loadAll(),
+          dusuns: dusuns,
+          kantorDesaLat: kantorDesaLat,
+          kantorDesaLng: kantorDesaLng,
         );
       }
 
@@ -838,13 +532,7 @@ class StaffDhkpGenerateService {
       );
     } catch (e, stack) {
       debugPrint('Error generateAndApply: $e\n$stack');
-      return StaffDhkpGenerateOutcome(
-        success: false,
-        tahun: effTahunLabel,
-        desaName: resolvedWilayah.desaName,
-        kecamatanName: resolvedWilayah.kecName,
-        kecamatanCode: resolvedWilayah.kecCode3,
-        kelurahanCode: resolvedWilayah.kelCode3,
+      return failureOutcome(
         errorMessage: friendlyErrorMessage(
           e,
           fallback: 'Gagal membuat paket DHKP. Silakan coba lagi.',
@@ -852,5 +540,151 @@ class StaffDhkpGenerateService {
       );
     }
   }
-}
 
+  List<BlokRecord> _buildRecords({
+    required List<ParsedStaffRow> bbRows,
+    required List<ParsedStaffRow> sbRows,
+    required Map<String, BlokRecord> previousByKey,
+    required String defaultTahun,
+    required String kecName,
+    required String desaName,
+    required int targetPemdaThreshold,
+  }) {
+    final recordsMap = <String, BlokRecord>{};
+
+    // Proses Belum Bayar
+    for (final parsed in bbRows) {
+      final rowTahun = parsed.tahun.isNotEmpty ? parsed.tahun : defaultTahun;
+      final key = '${parsed.nop}|$rowTahun';
+      final prev = previousByKey[key];
+      final pokokVal = parseNominalRupiah(parsed.jumlahPbb);
+      final isTp = pokokVal >= targetPemdaThreshold;
+      final isZeroNominal = pokokVal == 0;
+      final cleanNominal = pokokVal > 0 ? cleanNominalRupiah(pokokVal) : 'Rp 0';
+
+      recordsMap[key] = parsed.toBlokRecord(
+        tahunBayar: rowTahun,
+        tanggalBayar: '',
+        jumlahPbb: cleanNominal,
+        statusBayar: isZeroNominal
+            ? 'Sudah Bayar'
+            : ((prev != null && (prev.isBermasalah || prev.isBlacklist))
+                  ? prev.statusBayar
+                  : 'Belum Bayar'),
+        kecamatan: kecName,
+        kelurahan: desaName,
+        isTargetPemda: isTp,
+        namaFoto: prev?.namaFoto,
+        catatan: isZeroNominal
+            ? 'Sudah bayar (Ketetapan Rp 0 / Nihil)'
+            : (prev != null &&
+                  prev.catatan.isNotEmpty &&
+                  !prev.catatan.startsWith('Sudah bayar tanggal'))
+            ? prev.catatan
+            : '',
+      );
+    }
+
+    // Proses Sudah Bayar (timpa/tambahkan ke map)
+    for (final parsed in sbRows) {
+      final rowTahun = parsed.tahun.isNotEmpty ? parsed.tahun : defaultTahun;
+      final key = '${parsed.nop}|$rowTahun';
+      final prev = previousByKey[key];
+      final pokokVal = parseNominalRupiah(parsed.jumlahPbb);
+      final isTp = pokokVal >= targetPemdaThreshold;
+      final cleanNominal = pokokVal > 0
+          ? cleanNominalRupiah(pokokVal)
+          : (parsed.jumlahPbb.isNotEmpty
+                ? cleanNominalRupiah(parsed.jumlahPbb)
+                : '-');
+      final existing = recordsMap[key];
+      final effTgl = parsed.tanggalBayar.isNotEmpty
+          ? parsed.tanggalBayar
+          : (existing?.tanggalBayar ?? '');
+      final catatanBayar = formatCatatanSudahBayar(effTgl, rowTahun);
+
+      if (existing != null) {
+        recordsMap[key] = parsed.enrichRecord(
+          existing,
+          statusBayar: 'Sudah Bayar',
+          tanggalBayar: effTgl,
+          jumlahPbb: cleanNominal,
+          kecamatan: kecName,
+          kelurahan: desaName,
+          overrideWilayah: true,
+          isTargetPemda: isTp,
+          catatan: catatanBayar,
+        );
+      } else {
+        recordsMap[key] = parsed.toBlokRecord(
+          tahunBayar: rowTahun,
+          jumlahPbb: cleanNominal,
+          statusBayar: 'Sudah Bayar',
+          kecamatan: kecName,
+          kelurahan: desaName,
+          isTargetPemda: isTp,
+          namaFoto: prev?.namaFoto,
+          catatan: catatanBayar,
+        );
+      }
+    }
+
+    return recordsMap.values.toList();
+  }
+
+  Future<void> _applyGeneratedRecordsLocally({
+    required List<BlokRecord> recordList,
+    required String kecCode3,
+    required String kelCode3,
+    required String desaName,
+    required String kecName,
+    required List<Dusun> dusuns,
+    double? kantorDesaLat,
+    double? kantorDesaLng,
+  }) async {
+    try {
+      final currentFile = await AppStorage.getDatabaseFile();
+      if (await currentFile.exists()) {
+        final backupDir = await AppStorage.getBackupsDirectory();
+        final ts = DateTime.now().millisecondsSinceEpoch;
+        await currentFile.copy(
+          '${backupDir.path}/cadangan_sebelum_generate_$ts.csv',
+        );
+      }
+    } catch (e) {
+      debugPrint(
+        'Warning: gagal membuat file cadangan sebelum menerapkan DHKP: $e',
+      );
+    }
+
+    final incomingYears = recordList
+        .map((r) => r.tahunBayar.trim())
+        .where((y) => y.isNotEmpty)
+        .toSet();
+    await BlokDataStore.instance.replaceByYears(
+      targetYears: incomingYears,
+      newRecords: recordList,
+    );
+
+    await saveActiveWilayah(
+      kecCode: kecCode3,
+      kelCode: kelCode3,
+      desaName: desaName,
+      kecName: kecName,
+    );
+    await DusunData.instance.clearScope();
+    if (dusuns.isNotEmpty) {
+      await DusunData.instance.setDusuns(dusuns);
+    }
+    if (kantorDesaLat != null && kantorDesaLng != null) {
+      await DusunData.instance.setKantorDesaLocation(
+        kantorDesaLat,
+        kantorDesaLng,
+      );
+    }
+
+    DhkpWidgetSyncService.syncFromRecords(
+      await BlokDataStore.instance.loadAll(),
+    );
+  }
+}

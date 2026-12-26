@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'app_storage.dart';
-import 'backup_crypto.dart';
 import 'blok_backup_scheduler.dart';
 import 'blok_record.dart';
 import 'dhkp/blok_csv_codec.dart';
@@ -392,14 +391,13 @@ class BlokDataStore {
     }
 
     final fileBytes = await File(path).readAsBytes();
-    final identities = await BackupCrypto.allowedRestoreIdentities();
-    final decrypted = BackupCrypto.tryDecrypt(fileBytes, identities);
-    final content = decrypted != null
-        ? utf8.decode(decrypted)
-        : BlokCsvCodec.tryDecodeLegacyPlainCsv(fileBytes);
+    if (DhkpCrypto.isLegacyFormat(fileBytes)) {
+      throw const UnsupportedLegacyBackupException();
+    }
+    final content = BlokCsvCodec.tryDecodeLegacyPlainCsv(fileBytes);
     if (content == null) {
-      throw const BackupAccessDeniedException(
-        'Berkas ini bukan backup untuk wilayah/mode Anda saat ini (kunci tidak cocok) — impor dibatalkan.',
+      throw const FormatException(
+        'Format berkas cadangan tidak dikenali atau sudah tidak didukung.',
       );
     }
 

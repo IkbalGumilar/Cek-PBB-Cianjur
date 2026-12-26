@@ -1,52 +1,18 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
+import '../base_table_exporter.dart';
 import '../blok_record.dart';
-import '../document_preview_screen.dart';
-import '../download_helper.dart';
-import '../native_file_helper.dart';
 import '../nop_helper.dart';
 import '../tagihan_result.dart' show formatRupiah;
 import '../user_friendly_error.dart';
+import 'dhkp_file_delivery.dart';
 import 'dhkp_grafik_analytics.dart';
-
-String _cleanPdfText(String text) {
-  if (text.isEmpty) return text;
-  final replaced = text
-      .replaceAll('•', '-')
-      .replaceAll('—', '-')
-      .replaceAll('–', '-')
-      .replaceAll('“', '"')
-      .replaceAll('”', '"')
-      .replaceAll('‘', "'")
-      .replaceAll('’', "'")
-      .replaceAll('…', '...')
-      .replaceAll('✓', '[Lunas]')
-      .replaceAll('✔', '[Lunas]')
-      .replaceAll('🎯', '[Target]')
-      .replaceAll('⛔', '[Blacklist]')
-      .replaceAll('⏳', '[Belum Bayar]')
-      .replaceAll('≥', '>=')
-      .replaceAll('≤', '<=')
-      .replaceAll('\u00A0', ' ');
-
-  final buffer = StringBuffer();
-  for (final rune in replaced.runes) {
-    if (rune == 10 || rune == 13 || rune == 9) {
-      buffer.writeCharCode(rune);
-    } else if ((rune >= 32 && rune <= 126) || (rune >= 160 && rune <= 255)) {
-      buffer.writeCharCode(rune);
-    } else {
-      buffer.write(' ');
-    }
-  }
-  return buffer.toString();
-}
 
 /// Pilihan mode pengurutan data rincian pembayaran bulanan
 enum RincianBulananSortMode {
@@ -61,6 +27,285 @@ enum RincianBulananSortMode {
   final String shortLabel;
   final IconData icon;
   const RincianBulananSortMode(this.label, this.shortLabel, this.icon);
+
+  /// Membandingkan dua [BlokRecord] secara polimorfik sesuai mode urutan aktif.
+  int compare(BlokRecord a, BlokRecord b) => switch (this) {
+    RincianBulananSortMode.terlama => DhkpGrafikAnalytics.comparePaymentDate(
+      a,
+      b,
+      descending: false,
+    ),
+    RincianBulananSortMode.terbaru => DhkpGrafikAnalytics.comparePaymentDate(
+      a,
+      b,
+      descending: true,
+    ),
+    RincianBulananSortMode.terbanyak => () {
+      final cmp = b.jumlahPbbValue.compareTo(a.jumlahPbbValue);
+      return cmp != 0 ? cmp : a.nop.compareTo(b.nop);
+    }(),
+    RincianBulananSortMode.tersedikit => () {
+      final cmp = a.jumlahPbbValue.compareTo(b.jumlahPbbValue);
+      return cmp != 0 ? cmp : a.nop.compareTo(b.nop);
+    }(),
+    RincianBulananSortMode.nop => a.nop.compareTo(b.nop),
+    RincianBulananSortMode.nama => () {
+      final cmp = a.namaWajibPajak.toLowerCase().compareTo(
+        b.namaWajibPajak.toLowerCase(),
+      );
+      return cmp != 0 ? cmp : a.nop.compareTo(b.nop);
+    }(),
+  };
+}
+
+/// Payload input untuk [DhkpRincianBulananExporter].
+class DhkpRincianBulananExportData {
+  final List<BlokRecord> targetRecords;
+  final int monthIndex;
+  final String tahun;
+  final RincianBulananSortMode sortMode;
+  final String searchQuery;
+
+  const DhkpRincianBulananExportData({
+    required this.targetRecords,
+    required this.monthIndex,
+    required this.tahun,
+    this.sortMode = RincianBulananSortMode.terlama,
+    this.searchQuery = '',
+  });
+
+  String get monthName =>
+      (monthIndex >= 1 &&
+          monthIndex <= DhkpGrafikAnalytics.fullMonthNames.length)
+      ? DhkpGrafikAnalytics.fullMonthNames[monthIndex - 1]
+      : 'Bulan $monthIndex';
+
+  int get totalNominal =>
+      targetRecords.fold<int>(0, (sum, r) => sum + r.jumlahPbbValue);
+}
+
+/// Pengekspor CSV & PDF laporan rincian pembayaran bulanan DHKP yang mewarisi
+/// [BaseTableExporter] agar seluruh sel CSV aman dari Formula Injection dan teks
+/// PDF dibersihkan melalui [BaseTableExporter.cleanPdfText].
+class DhkpRincianBulananExporter
+    extends BaseTableExporter<DhkpRincianBulananExportData> {
+  const DhkpRincianBulananExporter();
+
+  static const DhkpRincianBulananExporter instance =
+      DhkpRincianBulananExporter();
+
+  static const _csvHeaders = [
+    'No',
+    'NOP',
+    'Nama Wajib Pajak',
+    'Blok',
+    'Tanggal dan Jam Bayar',
+    'Jumlah PBB',
+  ];
+
+  @override
+  List<String> get headers => const [
+    'No',
+    'NOP',
+    'Nama Wajib Pajak',
+    'Blok',
+    'Tanggal & Jam Bayar',
+    'Jumlah PBB',
+  ];
+
+  @override
+  List<List<String>> mapRows(DhkpRincianBulananExportData data) =>
+      _buildRows(data.targetRecords, formattedCurrency: true);
+
+  List<List<String>> _buildRows(
+    List<BlokRecord> records, {
+    required bool formattedCurrency,
+  }) {
+    final rows = <List<String>>[];
+    for (int i = 0; i < records.length; i++) {
+      final r = records[i];
+      final blok = nopBlok(r.nop);
+      final tglJam = DhkpGrafikAnalytics.formatTanggalJamBayar(r.tanggalBayar);
+      rows.add([
+        '${i + 1}',
+        formatNop(r.nop),
+        formattedCurrency
+            ? BaseTableExporter.cleanPdfText(r.namaWajibPajak)
+            : r.namaWajibPajak,
+        blok.isNotEmpty ? 'Blok $blok' : '-',
+        tglJam,
+        formattedCurrency
+            ? formatRupiah(r.jumlahPbbValue)
+            : '${r.jumlahPbbValue}',
+      ]);
+    }
+    return rows;
+  }
+
+  /// Membangun berkas CSV rincian bulanan dengan seluruh sel & metadata
+  /// disanitasi melalui [BaseTableExporter.sanitizeSpreadsheetCell].
+  @override
+  Uint8List buildCsvBytes(DhkpRincianBulananExportData data) {
+    final rows = <List<String>>[
+      ..._buildRows(data.targetRecords, formattedCurrency: false),
+      ['', '', 'TOTAL', '', '', '${data.totalNominal}'],
+    ];
+    final tableCsv = utf8.decode(
+      BaseTableExporter.buildCsvData(_csvHeaders, rows),
+    );
+    final sb = StringBuffer()
+      ..writeln(
+        '# LAPORAN PEMBAYARAN PBB BULAN ${data.monthName.toUpperCase()} '
+        '${BaseTableExporter.sanitizeSpreadsheetCell(data.tahun)}',
+      )
+      ..writeln(
+        '# Urutan: ${BaseTableExporter.sanitizeSpreadsheetCell(data.sortMode.label)}',
+      );
+    final trimmedQuery = data.searchQuery.trim();
+    if (trimmedQuery.isNotEmpty) {
+      sb.writeln(
+        '# Filter: "${BaseTableExporter.sanitizeSpreadsheetCell(trimmedQuery)}"',
+      );
+    }
+    sb.write(tableCsv);
+    return Uint8List.fromList(utf8.encode(sb.toString()));
+  }
+
+  @override
+  Future<Uint8List> buildPdfBytes(
+    DhkpRincianBulananExportData data, {
+    required String title,
+    PdfPageFormat? pageFormat,
+    double fontSize = 7,
+    int rowsPerPage = 28,
+  }) => buildDetailedPdfBytes(data);
+
+  /// Membangun dokumen PDF rincian pembayaran bulanan berformat A4 portrait.
+  Future<Uint8List> buildDetailedPdfBytes(
+    DhkpRincianBulananExportData data,
+  ) async {
+    final doc = pw.Document();
+    final monthName = data.monthName;
+    final totalNominal = data.totalNominal;
+    final rows = mapRows(data);
+
+    doc.addPage(
+      pw.MultiPage(
+        pageFormat: PdfPageFormat.a4,
+        margin: const pw.EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+        header: (context) => pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            pw.Row(
+              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              children: [
+                pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Text(
+                      'LAPORAN PEMBAYARAN PBB BULAN ${monthName.toUpperCase()} '
+                      '${BaseTableExporter.cleanPdfText(data.tahun)}',
+                      style: pw.TextStyle(
+                        fontSize: 12,
+                        fontWeight: pw.FontWeight.bold,
+                      ),
+                    ),
+                    pw.SizedBox(height: 2),
+                    pw.Text(
+                      'Pemerintah Kabupaten Cianjur | Badan Pendapatan Daerah',
+                      style: const pw.TextStyle(
+                        fontSize: 8,
+                        color: PdfColors.grey700,
+                      ),
+                    ),
+                    pw.SizedBox(height: 2),
+                    pw.Text(
+                      'Urutan: ${BaseTableExporter.cleanPdfText(data.sortMode.label)}'
+                      '${data.searchQuery.trim().isNotEmpty ? ' | Filter: "${BaseTableExporter.cleanPdfText(data.searchQuery.trim())}"' : ''}',
+                      style: const pw.TextStyle(
+                        fontSize: 8,
+                        color: PdfColors.purple800,
+                      ),
+                    ),
+                  ],
+                ),
+                pw.Text(
+                  'Hal ${context.pageNumber} / ${context.pagesCount}',
+                  style: const pw.TextStyle(
+                    fontSize: 8,
+                    color: PdfColors.grey700,
+                  ),
+                ),
+              ],
+            ),
+            pw.SizedBox(height: 4),
+            pw.Text(
+              'Total: ${data.targetRecords.length} Objek Pajak | Total Penerimaan: ${formatRupiah(totalNominal)}',
+              style: pw.TextStyle(
+                fontSize: 9,
+                fontWeight: pw.FontWeight.bold,
+                color: PdfColors.teal900,
+              ),
+            ),
+            pw.Divider(thickness: 1, color: PdfColors.grey400),
+            pw.SizedBox(height: 4),
+          ],
+        ),
+        build: (context) => [
+          pw.TableHelper.fromTextArray(
+            headers: headers,
+            data: rows,
+            headerStyle: pw.TextStyle(
+              fontSize: 8,
+              fontWeight: pw.FontWeight.bold,
+            ),
+            headerDecoration: const pw.BoxDecoration(color: PdfColors.grey200),
+            cellStyle: const pw.TextStyle(fontSize: 7.5),
+            cellAlignment: pw.Alignment.centerLeft,
+            cellAlignments: {
+              0: pw.Alignment.center,
+              5: pw.Alignment.centerRight,
+            },
+            cellPadding: const pw.EdgeInsets.symmetric(
+              horizontal: 4,
+              vertical: 3,
+            ),
+          ),
+          pw.SizedBox(height: 8),
+          pw.Container(
+            padding: const pw.EdgeInsets.all(6),
+            decoration: pw.BoxDecoration(
+              color: PdfColors.teal50,
+              border: pw.Border.all(color: PdfColors.teal200),
+              borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
+            ),
+            child: pw.Row(
+              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              children: [
+                pw.Text(
+                  'TOTAL BULAN ${monthName.toUpperCase()}',
+                  style: pw.TextStyle(
+                    fontSize: 8.5,
+                    fontWeight: pw.FontWeight.bold,
+                  ),
+                ),
+                pw.Text(
+                  formatRupiah(totalNominal),
+                  style: pw.TextStyle(
+                    fontSize: 9,
+                    fontWeight: pw.FontWeight.bold,
+                    color: PdfColors.teal900,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+
+    return doc.save();
+  }
 }
 
 /// Menghasilkan bytes PDF untuk laporan pembayaran PBB pada 1 bulan tertentu.
@@ -72,153 +317,16 @@ Future<Uint8List> generateDhkpRincianBulananPdfBytes({
   required String tahun,
   RincianBulananSortMode sortMode = RincianBulananSortMode.terlama,
   String searchQuery = '',
-}) async {
-  final doc = pw.Document();
-  final monthName =
-      (monthIndex >= 1 &&
-          monthIndex <= DhkpGrafikAnalytics.fullMonthNames.length)
-      ? DhkpGrafikAnalytics.fullMonthNames[monthIndex - 1]
-      : 'Bulan $monthIndex';
-  final totalNominal = targetRecords.fold<int>(
-    0,
-    (sum, r) => sum + r.jumlahPbbValue,
-  );
-
-  final rows = <List<String>>[];
-  for (int i = 0; i < targetRecords.length; i++) {
-    final r = targetRecords[i];
-    final blok = nopBlok(r.nop);
-    final tglJam = DhkpGrafikAnalytics.formatTanggalJamBayar(r.tanggalBayar);
-    rows.add([
-      '${i + 1}',
-      formatNop(r.nop),
-      _cleanPdfText(r.namaWajibPajak),
-      blok.isNotEmpty ? 'Blok $blok' : '-',
-      tglJam,
-      formatRupiah(r.jumlahPbbValue),
-    ]);
-  }
-
-  const headers = [
-    'No',
-    'NOP',
-    'Nama Wajib Pajak',
-    'Blok',
-    'Tanggal & Jam Bayar',
-    'Jumlah PBB',
-  ];
-
-  doc.addPage(
-    pw.MultiPage(
-      pageFormat: PdfPageFormat.a4,
-      margin: const pw.EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-      header: (context) => pw.Column(
-        crossAxisAlignment: pw.CrossAxisAlignment.start,
-        children: [
-          pw.Row(
-            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-            children: [
-              pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                children: [
-                  pw.Text(
-                    'LAPORAN PEMBAYARAN PBB BULAN ${monthName.toUpperCase()} ${_cleanPdfText(tahun)}',
-                    style: pw.TextStyle(
-                      fontSize: 12,
-                      fontWeight: pw.FontWeight.bold,
-                    ),
-                  ),
-                  pw.SizedBox(height: 2),
-                  pw.Text(
-                    'Pemerintah Kabupaten Cianjur | Badan Pendapatan Daerah',
-                    style: const pw.TextStyle(
-                      fontSize: 8,
-                      color: PdfColors.grey700,
-                    ),
-                  ),
-                  pw.SizedBox(height: 2),
-                  pw.Text(
-                    'Urutan: ${_cleanPdfText(sortMode.label)}${searchQuery.trim().isNotEmpty ? " | Filter: \"${_cleanPdfText(searchQuery.trim())}\"" : ""}',
-                    style: const pw.TextStyle(
-                      fontSize: 8,
-                      color: PdfColors.purple800,
-                    ),
-                  ),
-                ],
-              ),
-              pw.Text(
-                'Hal ${context.pageNumber} / ${context.pagesCount}',
-                style: const pw.TextStyle(
-                  fontSize: 8,
-                  color: PdfColors.grey700,
-                ),
-              ),
-            ],
-          ),
-          pw.SizedBox(height: 4),
-          pw.Text(
-            'Total: ${targetRecords.length} Objek Pajak | Total Penerimaan: ${formatRupiah(totalNominal)}',
-            style: pw.TextStyle(
-              fontSize: 9,
-              fontWeight: pw.FontWeight.bold,
-              color: PdfColors.teal900,
-            ),
-          ),
-          pw.Divider(thickness: 1, color: PdfColors.grey400),
-          pw.SizedBox(height: 4),
-        ],
-      ),
-      build: (context) => [
-        pw.TableHelper.fromTextArray(
-          headers: headers,
-          data: rows,
-          headerStyle: pw.TextStyle(
-            fontSize: 8,
-            fontWeight: pw.FontWeight.bold,
-          ),
-          headerDecoration: const pw.BoxDecoration(color: PdfColors.grey200),
-          cellStyle: const pw.TextStyle(fontSize: 7.5),
-          cellAlignment: pw.Alignment.centerLeft,
-          cellAlignments: {0: pw.Alignment.center, 5: pw.Alignment.centerRight},
-          cellPadding: const pw.EdgeInsets.symmetric(
-            horizontal: 4,
-            vertical: 3,
-          ),
-        ),
-        pw.SizedBox(height: 8),
-        pw.Container(
-          padding: const pw.EdgeInsets.all(6),
-          decoration: pw.BoxDecoration(
-            color: PdfColors.teal50,
-            border: pw.Border.all(color: PdfColors.teal200),
-            borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
-          ),
-          child: pw.Row(
-            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-            children: [
-              pw.Text(
-                'TOTAL BULAN ${monthName.toUpperCase()}',
-                style: pw.TextStyle(
-                  fontSize: 8.5,
-                  fontWeight: pw.FontWeight.bold,
-                ),
-              ),
-              pw.Text(
-                formatRupiah(totalNominal),
-                style: pw.TextStyle(
-                  fontSize: 9,
-                  fontWeight: pw.FontWeight.bold,
-                  color: PdfColors.teal900,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
+}) {
+  return DhkpRincianBulananExporter.instance.buildDetailedPdfBytes(
+    DhkpRincianBulananExportData(
+      targetRecords: targetRecords,
+      monthIndex: monthIndex,
+      tahun: tahun,
+      sortMode: sortMode,
+      searchQuery: searchQuery,
     ),
   );
-
-  return doc.save();
 }
 
 /// Menampilkan modal/dialog interaktif berisi daftar seluruh wajib pajak
@@ -265,6 +373,10 @@ class DhkpRincianBulananSheet extends StatefulWidget {
 }
 
 class _DhkpRincianBulananSheetState extends State<DhkpRincianBulananSheet> {
+  static const _downloadStrategy = DownloadDeliveryStrategy();
+  static const _shareStrategy = ShareOrRevealDeliveryStrategy();
+  static const _printStrategy = PrintPreviewDeliveryStrategy();
+
   final TextEditingController _searchController = TextEditingController();
   late List<BlokRecord> _monthRecords;
   String _searchQuery = '';
@@ -294,7 +406,7 @@ class _DhkpRincianBulananSheetState extends State<DhkpRincianBulananSheet> {
   }
 
   List<BlokRecord> get _filteredRecords {
-    List<BlokRecord> list;
+    final List<BlokRecord> list;
     if (_searchQuery.trim().isEmpty) {
       list = List<BlokRecord>.from(_monthRecords);
     } else {
@@ -311,106 +423,51 @@ class _DhkpRincianBulananSheetState extends State<DhkpRincianBulananSheet> {
       }).toList();
     }
 
-    list.sort((a, b) {
-      switch (_sortMode) {
-        case RincianBulananSortMode.terlama:
-          final dtA = DhkpGrafikAnalytics.parsePaymentDate(a.tanggalBayar);
-          final dtB = DhkpGrafikAnalytics.parsePaymentDate(b.tanggalBayar);
-          if (dtA != null && dtB != null) {
-            final cmp = dtA.compareTo(dtB);
-            if (cmp != 0) return cmp;
-          } else if (dtA != null) {
-            return -1;
-          } else if (dtB != null) {
-            return 1;
-          }
-          return a.nop.compareTo(b.nop);
-
-        case RincianBulananSortMode.terbaru:
-          final dtA = DhkpGrafikAnalytics.parsePaymentDate(a.tanggalBayar);
-          final dtB = DhkpGrafikAnalytics.parsePaymentDate(b.tanggalBayar);
-          if (dtA != null && dtB != null) {
-            final cmp = dtB.compareTo(dtA);
-            if (cmp != 0) return cmp;
-          } else if (dtA != null) {
-            return -1;
-          } else if (dtB != null) {
-            return 1;
-          }
-          return a.nop.compareTo(b.nop);
-
-        case RincianBulananSortMode.terbanyak:
-          final cmp = b.jumlahPbbValue.compareTo(a.jumlahPbbValue);
-          if (cmp != 0) return cmp;
-          return a.nop.compareTo(b.nop);
-
-        case RincianBulananSortMode.tersedikit:
-          final cmp = a.jumlahPbbValue.compareTo(b.jumlahPbbValue);
-          if (cmp != 0) return cmp;
-          return a.nop.compareTo(b.nop);
-
-        case RincianBulananSortMode.nop:
-          return a.nop.compareTo(b.nop);
-
-        case RincianBulananSortMode.nama:
-          final cmp = a.namaWajibPajak.toLowerCase().compareTo(
-            b.namaWajibPajak.toLowerCase(),
-          );
-          if (cmp != 0) return cmp;
-          return a.nop.compareTo(b.nop);
-      }
-    });
-
+    list.sort(_sortMode.compare);
     return list;
   }
 
   int get _totalNominal =>
       _monthRecords.fold<int>(0, (sum, r) => sum + r.jumlahPbbValue);
 
-  Future<Uint8List> _generatePdfBytes() {
-    return generateDhkpRincianBulananPdfBytes(
-      targetRecords: _filteredRecords,
-      monthIndex: widget.monthIndex,
-      tahun: widget.tahun,
-      sortMode: _sortMode,
-      searchQuery: _searchQuery,
-    );
-  }
-
-  Uint8List _generateCsvBytes() {
-    final targetRecords = _filteredRecords;
-    final totalNominal = targetRecords.fold<int>(
-      0,
-      (sum, r) => sum + r.jumlahPbbValue,
-    );
-    final sb = StringBuffer();
-    sb.writeln(
-      '# LAPORAN PEMBAYARAN PBB BULAN ${_monthName.toUpperCase()} ${widget.tahun}',
-    );
-    sb.writeln('# Urutan: ${_sortMode.label}');
-    if (_searchQuery.trim().isNotEmpty) {
-      sb.writeln('# Filter: "${_searchQuery.trim()}"');
-    }
-    sb.writeln('No,NOP,Nama Wajib Pajak,Blok,Tanggal dan Jam Bayar,Jumlah PBB');
-    for (int i = 0; i < targetRecords.length; i++) {
-      final r = targetRecords[i];
-      final blok = nopBlok(r.nop);
-      final tglJam = DhkpGrafikAnalytics.formatTanggalJamBayar(r.tanggalBayar);
-      final cleanName = r.namaWajibPajak.replaceAll('"', '""');
-      final nop = formatNop(r.nop);
-      sb.writeln(
-        '${i + 1},"$nop","$cleanName","${blok.isNotEmpty ? 'Blok $blok' : '-'}","$tglJam",${r.jumlahPbbValue}',
+  DhkpRincianBulananExportData _buildExportData() =>
+      DhkpRincianBulananExportData(
+        targetRecords: _filteredRecords,
+        monthIndex: widget.monthIndex,
+        tahun: widget.tahun,
+        sortMode: _sortMode,
+        searchQuery: _searchQuery,
       );
-    }
-    sb.writeln(',,"TOTAL",,,$totalNominal');
-    return Uint8List.fromList(utf8.encode(sb.toString()));
-  }
 
-  Future<void> _handleDownload() async {
+  Future<void> _deliverReport({
+    required DhkpFileDeliveryStrategy strategy,
+    required Future<DhkpFileDeliveryRequest?> Function() buildRequest,
+    required String errorPrefix,
+  }) async {
     if (_monthRecords.isEmpty) return;
     setState(() => _isProcessing = true);
     final messenger = ScaffoldMessenger.of(context);
     try {
+      final request = await buildRequest();
+      if (request == null || !mounted) return;
+      await strategy.deliver(context, request);
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text('$errorPrefix: ${friendlyErrorMessage(e)}'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isProcessing = false);
+    }
+  }
+
+  Future<void> _handleDownload() => _deliverReport(
+    strategy: _downloadStrategy,
+    errorPrefix: 'Gagal mengunduh laporan',
+    buildRequest: () async {
       final choice = await showDialog<String>(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -432,117 +489,59 @@ class _DhkpRincianBulananSheetState extends State<DhkpRincianBulananSheet> {
           ],
         ),
       );
+      if (choice == null || !mounted) return null;
 
-      if (choice == null || !mounted) return;
-
+      final exportData = _buildExportData();
+      final isPdf = choice == 'pdf';
+      final bytes = isPdf
+          ? await DhkpRincianBulananExporter.instance.buildDetailedPdfBytes(
+              exportData,
+            )
+          : DhkpRincianBulananExporter.instance.buildCsvBytes(exportData);
       final safeMonth = _monthName.toLowerCase();
-      final fileName =
-          'Laporan_Bayar_${safeMonth}_${widget.tahun}_${DateTime.now().millisecondsSinceEpoch}.$choice';
-
-      final bytes = choice == 'pdf'
-          ? await _generatePdfBytes()
-          : _generateCsvBytes();
-      final savedPath = await DownloadHelper.saveBytes(
-        bytes,
-        fileName,
+      return DhkpFileDeliveryRequest(
+        bytes: bytes,
+        fileName:
+            'Laporan_Bayar_${safeMonth}_${widget.tahun}_${DateTime.now().millisecondsSinceEpoch}.$choice',
+        mimeType: isPdf ? 'application/pdf' : 'text/csv',
         subfolder: 'documents',
+        savedMessagePrefix: 'Laporan bulan $_monthName berhasil disimpan',
+        offerOpenAction: true,
       );
-      if (savedPath == null) return;
+    },
+  );
 
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            'Laporan bulan $_monthName berhasil disimpan: ${friendlyFileName(savedPath)}',
-          ),
-          action: SnackBarAction(
-            label: 'Buka',
-            onPressed: () => NativeFileHelper.showInFileManager(savedPath),
-          ),
-        ),
-      );
-    } catch (e) {
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text('Gagal mengunduh laporan: ${friendlyErrorMessage(e)}'),
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _isProcessing = false);
-    }
-  }
-
-  Future<void> _handleShare() async {
-    if (_monthRecords.isEmpty) return;
-    setState(() => _isProcessing = true);
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      final pdfBytes = await _generatePdfBytes();
+  Future<void> _handleShare() => _deliverReport(
+    strategy: _shareStrategy,
+    errorPrefix: 'Gagal membagikan laporan',
+    buildRequest: () async {
+      final pdfBytes = await DhkpRincianBulananExporter.instance
+          .buildDetailedPdfBytes(_buildExportData());
       final safeMonth = _monthName.toLowerCase();
-      final fileName = 'Laporan_Bayar_${safeMonth}_${widget.tahun}.pdf';
-
-      if (Platform.isAndroid) {
-        await NativeFileHelper.shareBytes(
-          bytes: pdfBytes,
-          fileName: fileName,
-          mimeType: 'application/pdf',
-        );
-      } else {
-        final savedPath = await DownloadHelper.saveBytes(
-          pdfBytes,
-          fileName,
-          subfolder: 'documents',
-          useSaveAs: false,
-        );
-        if (savedPath == null) return;
-        await NativeFileHelper.showInFileManager(savedPath);
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text(
-              'Dokumen PDF disimpan: ${friendlyFileName(savedPath)}',
-            ),
-          ),
-        );
-      }
-    } catch (e) {
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            'Gagal membagikan laporan: ${friendlyErrorMessage(e)}',
-          ),
-        ),
+      return DhkpFileDeliveryRequest(
+        bytes: pdfBytes,
+        fileName: 'Laporan_Bayar_${safeMonth}_${widget.tahun}.pdf',
+        mimeType: 'application/pdf',
+        subfolder: 'documents',
+        savedMessagePrefix: 'Dokumen PDF disimpan',
       );
-    } finally {
-      if (mounted) setState(() => _isProcessing = false);
-    }
-  }
+    },
+  );
 
-  Future<void> _handlePrint() async {
-    if (_monthRecords.isEmpty) return;
-    setState(() => _isProcessing = true);
-    try {
-      final pdfBytes = await _generatePdfBytes();
-      if (!mounted) return;
-      final fileName =
-          'Laporan_Bayar_${_monthName.toLowerCase()}_${widget.tahun}.pdf';
-      await DocumentPreviewScreen.printOrPreview(
-        context,
-        pdfBytes: pdfBytes,
-        fileName: fileName,
+  Future<void> _handlePrint() => _deliverReport(
+    strategy: _printStrategy,
+    errorPrefix: 'Gagal menyiapkan cetak PDF',
+    buildRequest: () async {
+      final pdfBytes = await DhkpRincianBulananExporter.instance
+          .buildDetailedPdfBytes(_buildExportData());
+      return DhkpFileDeliveryRequest(
+        bytes: pdfBytes,
+        fileName:
+            'Laporan_Bayar_${_monthName.toLowerCase()}_${widget.tahun}.pdf',
+        mimeType: 'application/pdf',
       );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Gagal menyiapkan cetak PDF: ${friendlyErrorMessage(e)}',
-            ),
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _isProcessing = false);
-    }
-  }
+    },
+  );
 
   @override
   Widget build(BuildContext context) {

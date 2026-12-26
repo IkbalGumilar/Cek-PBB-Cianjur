@@ -14,22 +14,26 @@ class KolektifResultView extends StatefulWidget {
     required this.onAksi,
   });
 
-  @override
-  State<KolektifResultView> createState() => _KolektifResultViewState();
-}
-
-class _KolektifResultViewState extends State<KolektifResultView> {
-  bool? _forceTableMode;
-
-  static AppBadgeTone _toneForStatus(String status) {
-    final s = status.toLowerCase();
-    if (s.contains('sudah')) return AppBadgeTone.success;
+  static AppBadgeTone toneForGroup(KolektifGroup group) {
+    if (group.isPaid) return AppBadgeTone.success;
+    if (group.isDraft) return AppBadgeTone.warning;
+    final code = group.statusCode.trim();
+    if (code == '1') return AppBadgeTone.info;
+    if (code == '99') return AppBadgeTone.error;
+    final s = group.status.toLowerCase();
     if (s.contains('siap') || s.contains('final')) return AppBadgeTone.info;
     if (s.contains('kedaluwarsa') || s.contains('kadaluarsa')) {
       return AppBadgeTone.error;
     }
     return AppBadgeTone.warning;
   }
+
+  @override
+  State<KolektifResultView> createState() => _KolektifResultViewState();
+}
+
+class _KolektifResultViewState extends State<KolektifResultView> {
+  bool? _forceTableMode;
 
   @override
   Widget build(BuildContext context) {
@@ -135,8 +139,10 @@ class _KolektifResultViewState extends State<KolektifResultView> {
                                 ),
                                 const SizedBox(width: 8),
                                 AppStatusBadge(
-                                  label: g.status.isEmpty ? '-' : g.status,
-                                  tone: _toneForStatus(g.status),
+                                  label: g.status.isEmpty
+                                      ? g.statusLabel
+                                      : g.status,
+                                  tone: KolektifResultView.toneForGroup(g),
                                   compact: true,
                                 ),
                               ],
@@ -207,8 +213,8 @@ class _KolektifResultViewState extends State<KolektifResultView> {
               DataCell(Text(g.kodeBayar)),
               DataCell(
                 AppStatusBadge(
-                  label: g.status.isEmpty ? '-' : g.status,
-                  tone: _toneForStatus(g.status),
+                  label: g.status.isEmpty ? g.statusLabel : g.status,
+                  tone: KolektifResultView.toneForGroup(g),
                   compact: true,
                 ),
               ),

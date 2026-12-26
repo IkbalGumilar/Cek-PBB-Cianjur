@@ -8,21 +8,25 @@ export '../base_table_exporter.dart' show AppExportFormat;
 typedef MonitoringExportFormat = AppExportFormat;
 
 /// Ekspor hasil tabel generik Monitoring Wilayah (headers+rows apa adanya
-/// dari server, beda-beda tiap tab) ke CSV/Excel/PDF — mewarisi pustaka
-/// & pola encoding bersama dari [BaseTableExporter].
-class MonitoringResultExporter extends BaseTableExporter {
+/// dari server, beda-beda tiap tab) ke CSV/Excel/PDF — mengimplementasikan
+/// Template Method [BaseTableExporter].
+class MonitoringResultExporter
+    extends BaseTableExporter<MonitoringTableResult> {
+  const MonitoringResultExporter();
+
+  static const MonitoringResultExporter instance = MonitoringResultExporter();
+
+  @override
+  List<String> headersFor(MonitoringTableResult data) => data.headers;
+
+  @override
+  List<List<String>> mapRows(MonitoringTableResult data) => data.rows;
+
   static Future<Uint8List> build(
     MonitoringExportFormat format,
     MonitoringTableResult result,
     String title,
-  ) {
-    return BaseTableExporter.buildFormatted(
-      format: format,
-      title: title,
-      headers: result.headers,
-      rows: result.rows,
-    );
-  }
+  ) => instance.buildBytes(format, result, title: title);
 
   /// [prefix] memisahkan berkas antar-modul yang sama-sama memakai pengekspor
   /// ini (mis. `monitoring_…` vs `anggota_…`), supaya berkas unduhan tidak
@@ -31,11 +35,9 @@ class MonitoringResultExporter extends BaseTableExporter {
     MonitoringExportFormat format,
     String title, {
     String prefix = 'monitoring',
-  }) {
-    return BaseTableExporter.formatFileName(
-      prefix: prefix,
-      identifier: title,
-      format: format,
-    );
-  }
+  }) => BaseTableExporter.formatFileName(
+    prefix: prefix,
+    identifier: title,
+    format: format,
+  );
 }

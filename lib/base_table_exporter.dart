@@ -37,15 +37,105 @@ class SimpleExportableTable implements ExportableTable {
   const SimpleExportableTable({required this.headers, required this.rows});
 }
 
-/// Kelas dasar pengekspor tabel yang mengenkapsulasi logika pembuatan berkas
-/// CSV (via [Csv]), Excel (via [Excel]), dan PDF (via [pw.Document]).
+/// Kelas dasar pengekspor tabel berbasis Template Method yang mengenkapsulasi
+/// pembuatan berkas CSV (via [Csv]), Excel (via [Excel]), dan PDF (via [pw.Document]).
 ///
-/// Subclass atau modul pengekspor dapat mewarisi kelas ini untuk menghindari
-/// duplikasi konversi biner dan penamaan berkas.
-abstract class BaseTableExporter {
+/// Subclass mengimplementasikan [headers] (atau [headersFor]) serta [mapRows]
+/// untuk memanfaatkan [buildCsvBytes], [buildExcelBytes], [buildPdfBytes], dan
+/// [buildBytes], sembari seluruh utilitas statis tetap tersedia untuk pemakaian langsung.
+abstract class BaseTableExporter<T> {
+  const BaseTableExporter();
+
   static final RegExp _legitimateNegativeNumberPattern = RegExp(
     r'^-\d+(?:[.,]\d+)*$',
   );
+
+  static final RegExp _tabunganTagRegex = RegExp(
+    r'\[TABUNGAN_PBB:.*?:\/TABUNGAN_PBB\]',
+    dotAll: true,
+  );
+
+  static const Map<String, String> _pdfTextReplacements = {
+    '✓': '[Lunas]',
+    '✔': '[Lunas]',
+    '🎯': '[Target]',
+    '⛔': '[Blacklist]',
+    '🔴': '[Bermasalah]',
+    '⏳': '[Belum Bayar]',
+    '≥': '>=',
+    '≤': '<=',
+    '≠': '!=',
+    '±': '+/-',
+    '•': '-',
+    '◦': '-',
+    '▪': '-',
+    '▫': '-',
+    '►': '-',
+    '▸': '-',
+    '—': '-',
+    '–': '-',
+    '“': '"',
+    '”': '"',
+    '‘': "'",
+    '’': "'",
+    '…': '...',
+    '⭐': '*',
+    '❌': '[X]',
+    '☑': '[v]',
+    '☐': '[ ]',
+    '💰': '[Rp]',
+    '💳': '[Bayar]',
+    '🏠': '[Rumah]',
+    '📍': '[Lokasi]',
+    '⚠️': '[!]',
+    '\u00A0': ' ',
+  };
+
+  /// Header kolom statis default untuk subclass dengan skema tetap.
+  List<String> get headers => const [];
+
+  /// Header kolom efektif untuk [data]. Subclass dengan header dinamis
+  /// (mis. [MonitoringResultExporter]) dapat meng-override metode ini.
+  List<String> headersFor(T data) => headers;
+
+  /// Hook Template Method untuk memetakan [data] menjadi baris tabel 2D.
+  List<List<String>> mapRows(T data);
+
+  /// Template Method instance API: bangun byte CSV dari [data].
+  Uint8List buildCsvBytes(T data) =>
+      buildCsvData(headersFor(data), mapRows(data));
+
+  /// Template Method instance API: bangun byte Excel (.xlsx) dari [data].
+  Uint8List buildExcelBytes(T data, {String? sheetName}) =>
+      buildXlsxData(headersFor(data), mapRows(data), sheetName: sheetName);
+
+  /// Template Method instance API: bangun byte PDF standar dari [data].
+  Future<Uint8List> buildPdfBytes(
+    T data, {
+    required String title,
+    PdfPageFormat? pageFormat,
+    double fontSize = 7,
+    int rowsPerPage = 28,
+  }) => buildPdfData(
+    title: title,
+    headers: headersFor(data),
+    rows: mapRows(data),
+    pageFormat: pageFormat,
+    fontSize: fontSize,
+    rowsPerPage: rowsPerPage,
+  );
+
+  /// Template Method instance API: bangun byte sesuai [format].
+  Future<Uint8List> buildBytes(
+    AppExportFormat format,
+    T data, {
+    String title = '',
+    String? sheetName,
+  }) async => switch (format) {
+    AppExportFormat.csv => buildCsvBytes(data),
+    AppExportFormat.excel => buildExcelBytes(data, sheetName: sheetName),
+    AppExportFormat.pdf => buildPdfBytes(data, title: title),
+  };
 
   /// Menyanitasi nilai sel ekspor (CSV / XLSX) terhadap serangan Formula Injection
   /// (CSV/Spreadsheet Injection).
@@ -87,6 +177,65 @@ abstract class BaseTableExporter {
     return "'$value";
   }
 
+  /// Menyanitasi teks agar aman di font WinAnsi (Type 1 Helvetica standar PDF),
+  /// mengganti simbol/emoji umum menjadi teks terbaca, dan opsional menghapus
+  /// metadata `[TABUNGAN_PBB:...:/TABUNGAN_PBB]`.
+  static String cleanPdfText(String input, {bool stripTabunganTag = false}) {
+    if (input.isEmpty) return input;
+    var replaced = stripTabunganTag
+        ? input.replaceAll(_tabunganTagRegex, '').trim()
+        : input;
+    for (final entry in _pdfTextReplacements.entries) {
+      if (replaced.contains(entry.key)) {
+        replaced = replaced.replaceAll(entry.key, entry.value);
+      }
+    }
+
+    final buffer = StringBuffer();
+    for (final rune in replaced.runes) {
+      if (rune == 10 ||
+          rune == 13 ||
+          rune == 9 ||
+          (rune >= 32 && rune <= 126) ||
+          (rune >= 160 && rune <= 255)) {
+        buffer.writeCharCode(rune);
+      } else {
+        buffer.write(' ');
+      }
+    }
+    return buffer.toString();
+  }
+
+  /// Membangun dokumen PDF 1 halaman standar untuk tabel/laporan tanpa baris data.
+  static Future<Uint8List> buildEmptyPdfBytes({
+    required String title,
+    String emptyMessage = 'Tidak ada data.',
+    PdfPageFormat? pageFormat,
+  }) async {
+    final doc = pw.Document();
+    doc.addPage(
+      pw.Page(
+        pageFormat: pageFormat ?? PdfPageFormat.a4.landscape,
+        margin: const pw.EdgeInsets.all(20),
+        build: (context) => pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            pw.Text(
+              cleanPdfText(title),
+              style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold),
+            ),
+            pw.SizedBox(height: 12),
+            pw.Text(
+              cleanPdfText(emptyMessage),
+              style: const pw.TextStyle(fontSize: 10),
+            ),
+          ],
+        ),
+      ),
+    );
+    return doc.save();
+  }
+
   /// Membangun byte CSV dari tabel atau kombinasi headers dan rows (dengan sanitasi formula injection).
   static Uint8List buildCsvData(List<String> headers, List<List<String>> rows) {
     final sanitizedHeaders = headers.map(sanitizeSpreadsheetCell).toList();
@@ -119,39 +268,6 @@ abstract class BaseTableExporter {
     return Uint8List.fromList(excel.encode()!);
   }
 
-  static String _cleanPdfText(String text) {
-    if (text.isEmpty) return text;
-    final replaced = text
-        .replaceAll('•', '-')
-        .replaceAll('—', '-')
-        .replaceAll('–', '-')
-        .replaceAll('“', '"')
-        .replaceAll('”', '"')
-        .replaceAll('‘', "'")
-        .replaceAll('’', "'")
-        .replaceAll('…', '...')
-        .replaceAll('✓', '[Lunas]')
-        .replaceAll('✔', '[Lunas]')
-        .replaceAll('🎯', '[Target]')
-        .replaceAll('⛔', '[Blacklist]')
-        .replaceAll('⏳', '[Belum Bayar]')
-        .replaceAll('≥', '>=')
-        .replaceAll('≤', '<=')
-        .replaceAll('\u00A0', ' ');
-
-    final buffer = StringBuffer();
-    for (final rune in replaced.runes) {
-      if (rune == 10 || rune == 13 || rune == 9) {
-        buffer.writeCharCode(rune);
-      } else if ((rune >= 32 && rune <= 126) || (rune >= 160 && rune <= 255)) {
-        buffer.writeCharCode(rune);
-      } else {
-        buffer.write(' ');
-      }
-    }
-    return buffer.toString();
-  }
-
   /// Membangun byte PDF tabel landscape standar.
   static Future<Uint8List> buildPdfData({
     required String title,
@@ -162,37 +278,14 @@ abstract class BaseTableExporter {
     int rowsPerPage = 28,
   }) async {
     final effectivePageFormat = pageFormat ?? PdfPageFormat.a4.landscape;
-    final doc = pw.Document();
-    final cleanTitle = _cleanPdfText(title);
-    final cleanHeaders = headers.map(_cleanPdfText).toList();
-    final cleanRows = rows.map((r) => r.map(_cleanPdfText).toList()).toList();
-
-    if (cleanRows.isEmpty) {
-      doc.addPage(
-        pw.Page(
-          pageFormat: effectivePageFormat,
-          margin: const pw.EdgeInsets.all(20),
-          build: (context) => pw.Column(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
-              pw.Text(
-                cleanTitle,
-                style: pw.TextStyle(
-                  fontSize: 12,
-                  fontWeight: pw.FontWeight.bold,
-                ),
-              ),
-              pw.SizedBox(height: 12),
-              pw.Text(
-                'Tidak ada data.',
-                style: const pw.TextStyle(fontSize: 10),
-              ),
-            ],
-          ),
-        ),
-      );
-      return doc.save();
+    if (rows.isEmpty) {
+      return buildEmptyPdfBytes(title: title, pageFormat: effectivePageFormat);
     }
+
+    final doc = pw.Document();
+    final cleanTitle = cleanPdfText(title);
+    final cleanHeaders = headers.map(cleanPdfText).toList();
+    final cleanRows = rows.map((r) => r.map(cleanPdfText).toList()).toList();
 
     doc.addPage(
       pw.MultiPage(
@@ -250,16 +343,15 @@ abstract class BaseTableExporter {
     required String title,
     required List<String> headers,
     required List<List<String>> rows,
-  }) async {
-    switch (format) {
-      case AppExportFormat.csv:
-        return buildCsvData(headers, rows);
-      case AppExportFormat.excel:
-        return buildXlsxData(headers, rows);
-      case AppExportFormat.pdf:
-        return buildPdfData(title: title, headers: headers, rows: rows);
-    }
-  }
+  }) async => switch (format) {
+    AppExportFormat.csv => buildCsvData(headers, rows),
+    AppExportFormat.excel => buildXlsxData(headers, rows),
+    AppExportFormat.pdf => buildPdfData(
+      title: title,
+      headers: headers,
+      rows: rows,
+    ),
+  };
 
   /// Menghasilkan nama berkas ekspor terstandarisasi dengan timestamp.
   static String formatFileName({

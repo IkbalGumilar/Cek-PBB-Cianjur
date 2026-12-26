@@ -6,13 +6,17 @@ import 'monitoring_excel_queue_view.dart';
 import 'monitoring_form_fields.dart';
 import 'monitoring_result_table.dart';
 import 'monitoring_summary_cards.dart';
+import 'monitoring_tab_base.dart';
 
 /// Kerangka bersama untuk 7 tab Monitoring Wilayah: mengelola state loading,
 /// error handling seragam, badge wilayah, sub-tab ganda (Tampilan Data vs Berkas Excel),
 /// formulir filter yang rapi & responsif (dapat dilipat di layar ponsel/HP),
 /// kartu ringkasan metrik (KPI Summary), dan antrean unduhan Excel server.
 class MonitoringTabScaffold extends StatefulWidget {
-  final String reportTitle;
+  /// Konfigurasi terstruktur tab (opsional; menggantikan parameter lepas di bawah).
+  final MonitoringTabConfig? config;
+
+  final String? reportTitle;
   final Future<MonitoringTableResult?> Function() onFetch;
   final List<Widget> Function(BuildContext context, bool loading) formBuilder;
 
@@ -42,7 +46,8 @@ class MonitoringTabScaffold extends StatefulWidget {
 
   const MonitoringTabScaffold({
     super.key,
-    required this.reportTitle,
+    this.config,
+    this.reportTitle,
     required this.onFetch,
     required this.formBuilder,
     this.client,
@@ -53,7 +58,19 @@ class MonitoringTabScaffold extends StatefulWidget {
     this.isKolektif = false,
     this.getExportParams,
     this.onDirectExcelExport,
-  });
+  }) : assert(
+         config != null || reportTitle != null,
+         'Either config or reportTitle must be provided.',
+       );
+
+  String get effectiveReportTitle => config?.reportTitle ?? reportTitle ?? '';
+  String? get effectiveExcelQueueFunctionName =>
+      config?.excelQueueFunctionName ?? excelQueueFunctionName;
+  String? get effectiveToExcelFunctionName =>
+      config?.toExcelFunctionName ?? toExcelFunctionName;
+  String? get effectiveQueryName => config?.queryName ?? queryName;
+  int get effectiveSt => config?.st ?? st;
+  bool get effectiveIsKolektif => config?.isKolektif ?? isKolektif;
 
   @override
   State<MonitoringTabScaffold> createState() => _MonitoringTabScaffoldState();
@@ -105,8 +122,8 @@ class _MonitoringTabScaffoldState extends State<MonitoringTabScaffold> {
     }
 
     if (widget.client == null ||
-        widget.toExcelFunctionName == null ||
-        widget.queryName == null ||
+        widget.effectiveToExcelFunctionName == null ||
+        widget.effectiveQueryName == null ||
         widget.getExportParams == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -116,13 +133,14 @@ class _MonitoringTabScaffoldState extends State<MonitoringTabScaffold> {
       return;
     }
 
-    final excelTabLabel = '${widget.reportTitle} Excel';
+    final reportTitle = widget.effectiveReportTitle;
+    final excelTabLabel = '$reportTitle Excel';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Unduh Excel (Server Bapenda)'),
         content: Text(
-          'Server Bapenda akan memproses pembuatan berkas Excel untuk "${widget.reportTitle}" di latar belakang.\n\n'
+          'Server Bapenda akan memproses pembuatan berkas Excel untuk "$reportTitle" di latar belakang.\n\n'
           'Setelah antrean dibuat, Anda dapat mengunduh berkasnya dari tab "$excelTabLabel".\n\n'
           'Apakah Anda ingin melanjutkan?',
         ),
@@ -146,8 +164,8 @@ class _MonitoringTabScaffoldState extends State<MonitoringTabScaffold> {
     try {
       final params = widget.getExportParams!();
       final res = await widget.client!.requestExportExcel(
-        jsFunctionName: widget.toExcelFunctionName!,
-        query: widget.queryName!,
+        jsFunctionName: widget.effectiveToExcelFunctionName!,
+        query: widget.effectiveQueryName!,
         params: params,
       );
       if (!mounted) return;
@@ -177,8 +195,9 @@ class _MonitoringTabScaffoldState extends State<MonitoringTabScaffold> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final reportTitle = widget.effectiveReportTitle;
     final hasExcelSubTab =
-        widget.client != null && widget.excelQueueFunctionName != null;
+        widget.client != null && widget.effectiveExcelQueueFunctionName != null;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(14),
@@ -197,7 +216,7 @@ class _MonitoringTabScaffoldState extends State<MonitoringTabScaffold> {
                 ButtonSegment(
                   value: 1,
                   icon: const Icon(Icons.file_copy_outlined, size: 18),
-                  label: Text('${widget.reportTitle} Excel'),
+                  label: Text('$reportTitle Excel'),
                 ),
               ],
               selected: {_selectedSubTab},
@@ -212,10 +231,10 @@ class _MonitoringTabScaffoldState extends State<MonitoringTabScaffold> {
           if (_selectedSubTab == 1 && hasExcelSubTab) ...[
             MonitoringExcelQueueView(
               client: widget.client!,
-              jsFunctionName: widget.excelQueueFunctionName!,
-              st: widget.st,
-              isKolektif: widget.isKolektif,
-              reportTitle: widget.reportTitle,
+              jsFunctionName: widget.effectiveExcelQueueFunctionName!,
+              st: widget.effectiveSt,
+              isKolektif: widget.effectiveIsKolektif,
+              reportTitle: reportTitle,
               onTriggerNewExport: _exportExcel,
             ),
           ] else ...[
@@ -251,7 +270,7 @@ class _MonitoringTabScaffoldState extends State<MonitoringTabScaffold> {
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                'Filter Pencarian (${widget.reportTitle})',
+                                'Filter Pencarian ($reportTitle)',
                                 style: theme.textTheme.titleSmall?.copyWith(
                                   fontWeight: FontWeight.bold,
                                   color: colorScheme.primary,
@@ -304,7 +323,7 @@ class _MonitoringTabScaffoldState extends State<MonitoringTabScaffold> {
                             ),
                           ),
                         ),
-                        if (widget.toExcelFunctionName != null ||
+                        if (widget.effectiveToExcelFunctionName != null ||
                             widget.onDirectExcelExport != null) ...[
                           const SizedBox(width: 8),
                           Expanded(
@@ -346,7 +365,7 @@ class _MonitoringTabScaffoldState extends State<MonitoringTabScaffold> {
             MonitoringResultView(
               result: _result,
               loading: _loading,
-              reportTitle: widget.reportTitle,
+              reportTitle: reportTitle,
             ),
           ],
         ],

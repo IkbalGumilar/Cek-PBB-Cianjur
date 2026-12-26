@@ -3,13 +3,10 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
-import '../document_preview_screen.dart';
-import '../download_helper.dart';
-import '../native_file_helper.dart';
 import '../staff_portal_client.dart';
 import '../ui/app_design_system.dart';
 import '../user_friendly_error.dart';
-import 'monitoring_result_exporter.dart';
+import 'staff_export_coordinator.dart';
 
 const _pageSize = 10;
 
@@ -51,132 +48,31 @@ class _MonitoringResultViewState extends State<MonitoringResultView> {
     }
   }
 
-  Future<MonitoringExportFormat?> _pilihFormat(String title) {
-    return showDialog<MonitoringExportFormat>(
-      context: context,
-      builder: (ctx) => SimpleDialog(
-        title: Text(title),
-        children: [
-          for (final format in MonitoringExportFormat.values)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(ctx, format),
-              child: Text(format.label),
-            ),
-        ],
-      ),
-    );
-  }
+  void _setBusy(bool value) => setState(() => _busy = value);
 
-  Future<void> _unduh(MonitoringTableResult result) async {
-    final format = await _pilihFormat('Unduh Sebagai');
-    if (format == null || !mounted) return;
-    setState(() => _busy = true);
-    try {
-      final bytes = await MonitoringResultExporter.build(
-        format,
-        result,
-        widget.reportTitle,
-      );
-      final fileName = MonitoringResultExporter.fileName(
-        format,
-        widget.reportTitle,
-      );
-      final location = await DownloadHelper.saveBytes(bytes, fileName);
-      if (!mounted || location == null) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Tersimpan: ${friendlyFileName(location)}'),
-          action: isDesktopPlatform
-              ? SnackBarAction(
-                  label: 'Buka Folder',
-                  onPressed: () => NativeFileHelper.showInFileManager(location),
-                )
-              : null,
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            friendlyErrorMessage(
-              e,
-              fallback: 'Gagal mengunduh berkas. Silakan coba lagi.',
-            ),
-          ),
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _bagikan(MonitoringTableResult result) async {
-    final format = await _pilihFormat('Bagikan Sebagai');
-    if (format == null || !mounted) return;
-    setState(() => _busy = true);
-    try {
-      final bytes = await MonitoringResultExporter.build(
-        format,
-        result,
-        widget.reportTitle,
-      );
-      final fileName = MonitoringResultExporter.fileName(
-        format,
-        widget.reportTitle,
-      );
-      await NativeFileHelper.shareBytes(
-        bytes: bytes,
-        fileName: fileName,
-        mimeType: DownloadHelper.mimeTypeFor(fileName),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            friendlyErrorMessage(
-              e,
-              fallback: 'Gagal membagikan berkas. Silakan coba lagi.',
-            ),
-          ),
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _cetak(MonitoringTableResult result) async {
-    setState(() => _busy = true);
-    try {
-      final bytes = await MonitoringResultExporter.build(
-        MonitoringExportFormat.pdf,
-        result,
-        widget.reportTitle,
-      );
-      if (!mounted) return;
-      await DocumentPreviewScreen.printOrPreview(
+  Future<void> _unduh(MonitoringTableResult result) =>
+      StaffExportCoordinator.downloadTable(
         context,
-        pdfBytes: bytes,
-        fileName: '${widget.reportTitle}.pdf',
+        table: result,
+        title: widget.reportTitle,
+        onBusyChanged: _setBusy,
       );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            friendlyErrorMessage(
-              e,
-              fallback: 'Gagal menyiapkan cetakan. Silakan coba lagi.',
-            ),
-          ),
-        ),
+
+  Future<void> _bagikan(MonitoringTableResult result) =>
+      StaffExportCoordinator.shareTable(
+        context,
+        table: result,
+        title: widget.reportTitle,
+        onBusyChanged: _setBusy,
       );
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
+
+  Future<void> _cetak(MonitoringTableResult result) =>
+      StaffExportCoordinator.printTablePdf(
+        context,
+        table: result,
+        title: widget.reportTitle,
+        onBusyChanged: _setBusy,
+      );
 
   @override
   Widget build(BuildContext context) {
